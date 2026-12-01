@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FoE Hammer PM</string>
+    <string name="accessibility_service_label">FoE Hammer PM Asistent</string>
+    <string name="accessibility_service_desc">Automaticky načte otevřené okno Velkolepé budovy ve hře Forge of Empires a zobrazí přesné náhozy i podhozy pro měděné i zlaté úrovně.</string>
+</resources>
