@@ -1,6 +1,9 @@
 package cz.mares.foehammer
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -14,6 +17,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Display
@@ -22,11 +26,14 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,8 +41,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.min
 
 class FoeOverlayService : AccessibilityService() {
 
@@ -51,7 +61,11 @@ class FoeOverlayService : AccessibilityService() {
     private var manualPreviewActive = false
     private var isPanelOpen = false
     private var isScanning = false
+    private var isInjectingFp = false
     private var isOwnerMode = false
+
+    private var lastScreenshotW = 0
+    private var lastScreenshotH = 0
 
     private var customPadOpen = false
     private var customPadText = ""
@@ -96,8 +110,6 @@ class FoeOverlayService : AccessibilityService() {
         val pkg = event?.packageName?.toString() ?: return
         val cls = event.className?.toString() ?: ""
 
-        // 1. Vlastní balíček: kladívko, plovoucí panel ani Toast nesmí shodit stav hry;
-        //    skryjeme ho jen při skutečném otevření MainActivity aplikace FoE Hammer PM.
         if (pkg == packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
                 cls.contains("MainActivity")
@@ -108,12 +120,10 @@ class FoeOverlayService : AccessibilityService() {
             return
         }
 
-        // 2. Ignorovat systémové překryvy, klávesnice, Game Booster a Play Services lišty
         if (isIgnoredOverlayOrSystemPackage(pkg, cls)) {
             return
         }
 
-        // 3. Rozpoznání hry Forge of Empires
         if (isFoePackage(pkg)) {
             manualPreviewActive = false
             if (!inActualFoeGame || bubbleView == null) {
@@ -123,7 +133,6 @@ class FoeOverlayService : AccessibilityService() {
             return
         }
 
-        // 4. Přechod do jiné reálné aplikace nebo na plochu telefonu
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             if (inActualFoeGame || manualPreviewActive) {
                 inActualFoeGame = false
@@ -213,6 +222,7 @@ class FoeOverlayService : AccessibilityService() {
                     s.autoScanEnabled &&
                     Settings.canDrawOverlays(this@FoeOverlayService) &&
                     !isScanning &&
+                    !isInjectingFp &&
                     !customPadOpen
                 ) {
                     captureAndAnalyze(forceScan = false, manualTrigger = false)
@@ -340,8 +350,200 @@ class FoeOverlayService : AccessibilityService() {
         bubbleParams = null
     }
 
+    private fun applyFpAmountToGameOrClipboard(label: String, amount: Int) {
+        if (amount <= 0) return
+        if (!inActualFoeGame) {
+            AndroidHammerBridge.copyToClipboard(label, amount.toString())
+            return
+        }
+        serviceScope.launch {
+            injectFpIntoFoeWindow(label, amount)
+        }
+    }
+
+    private suspend fun injectFpIntoFoeWindow(label: String, amount: Int) {
+        if (isInjectingFp) return
+        isInjectingFp = true
+        val digits = amount.toString()
+        copySilentlyToClipboard(label, digits)
+
+        try {
+            closePanel(markDismissed = true)
+            delay(100L)
+
+            if (tryWriteToOpenEditor(digits)) {
+                return
+            }
+
+            val (screenW, screenH) = resolveDisplaySize()
+            val w = screenW.toFloat()
+            val h = screenH.toFloat()
+            val mW = min(w, 1.531f * h)
+            val mLeft = (w - mW) / 2f
+            val tapX = mLeft + 0.730f * mW
+            val tapY = 0.474f * h
+
+            val tapped = dispatchTapGesture(tapX, tapY, screenW, screenH)
+            if (!tapped) {
+                Toast.makeText(this, "Zkopírováno do schránky: $digits", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+            delay(180L)
+            var written = false
+            for (attempt in 0 until 14) {
+                if (tryWriteToOpenEditor(digits)) {
+                    written = true
+                    break
+                }
+                delay(75L)
+            }
+
+            if (!written) {
+                Toast.makeText(this, "Zkopírováno do schránky: $digits", Toast.LENGTH_SHORT).show()
+            }
+        } finally {
+            delay(150L)
+            isInjectingFp = false
+        }
+    }
+
+    private suspend fun tryWriteToOpenEditor(digits: String): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val im = try { inputMethod } catch (_: Throwable) { null }
+            if (im != null && im.currentInputStarted) {
+                val ic = im.currentInputConnection
+                if (ic != null) {
+                    try {
+                        ic.performContextMenuAction(android.R.id.selectAll)
+                        ic.commitText("", 1, null)
+                        ic.deleteSurroundingText(24, 24)
+                        ic.commitText(digits, 1, null)
+                        delay(80L)
+                        ic.performEditorAction(EditorInfo.IME_ACTION_DONE)
+                        return true
+                    } catch (_: Throwable) {}
+                }
+            }
+        }
+
+        val editNode = findEditableNode() ?: return false
+        return try {
+            editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, digits)
+            }
+            val ok = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            if (ok) {
+                delay(80L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                }
+            }
+            ok
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun findEditableNode(): AccessibilityNodeInfo? {
+        try {
+            val activeRoot = rootInActiveWindow
+            if (activeRoot != null && activeRoot.packageName?.toString() != packageName) {
+                val focused = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (focused != null && (focused.isEditable || focused.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
+                    return focused
+                }
+                findEditableInTree(activeRoot)?.let { return it }
+            }
+
+            for (win in windows) {
+                val root = win.root ?: continue
+                val winPkg = root.packageName?.toString() ?: ""
+                if (winPkg == packageName || winPkg == "com.android.systemui") continue
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (focused != null && (focused.isEditable || focused.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
+                    return focused
+                }
+                findEditableInTree(root)?.let { return it }
+            }
+        } catch (_: Throwable) {}
+        return null
+    }
+
+    private fun findEditableInTree(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+        if (node == null) return null
+        if (node.isVisibleToUser && (node.isEditable || node.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
+            return node
+        }
+        val count = node.childCount
+        for (i in 0 until count) {
+            val found = findEditableInTree(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun resolveDisplaySize(): Pair<Int, Int> {
+        val wm = windowManager
+        val realPair: Pair<Int, Int> = if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = wm.maximumWindowMetrics.bounds
+            if (b.width() > 0 && b.height() > 0) b.width() to b.height()
+            else resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+        } else {
+            resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+        }
+        if (lastScreenshotW > 0 &&
+            lastScreenshotH > 0 &&
+            (lastScreenshotW > lastScreenshotH) == (realPair.first > realPair.second)
+        ) {
+            return lastScreenshotW to lastScreenshotH
+        }
+        return realPair
+    }
+
+    private suspend fun dispatchTapGesture(
+        x: Float,
+        y: Float,
+        screenW: Int,
+        screenH: Int
+    ): Boolean = suspendCancellableCoroutine { cont ->
+        try {
+            val safeX = x.coerceIn(2f, (screenW - 2).coerceAtLeast(4).toFloat())
+            val safeY = y.coerceIn(2f, (screenH - 2).coerceAtLeast(4).toFloat())
+            val clickPath = Path().apply { moveTo(safeX, safeY) }
+            val stroke = GestureDescription.StrokeDescription(clickPath, 0L, 55L)
+            val gesture = GestureDescription.Builder().addStroke(stroke).build()
+            val dispatched = dispatchGesture(
+                gesture,
+                object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(true)
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+                null
+            )
+            if (!dispatched && cont.isActive) {
+                cont.resume(false)
+            }
+        } catch (_: Throwable) {
+            if (cont.isActive) cont.resume(false)
+        }
+    }
+
+    private fun copySilentlyToClipboard(label: String, text: String) {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+            cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        } catch (_: Throwable) {}
+    }
+
     private suspend fun captureAndAnalyze(forceScan: Boolean, manualTrigger: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isScanning) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isScanning || isInjectingFp) return
         isScanning = true
         val restorePanel = manualTrigger && panelRoot?.visibility == View.VISIBLE
         if (restorePanel) {
@@ -375,6 +577,8 @@ class FoeOverlayService : AccessibilityService() {
                             isScanning = false
                             return
                         }
+                        lastScreenshotW = softBmp.width
+                        lastScreenshotH = softBmp.height
                         serviceScope.launch {
                             val parsed = withContext(Dispatchers.Default) {
                                 try {
@@ -481,7 +685,6 @@ class FoeOverlayService : AccessibilityService() {
             background = roundedBg(bgColor, dp(16), tierAccent, dp(1))
         }
 
-        // 1. Horní posuvná lišta s budovou a akcemi
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -508,7 +711,6 @@ class FoeOverlayService : AccessibilityService() {
         header.addView(smallPillButton("✕", cardBg, textPrimary) { closePanel(markDismissed = true) })
         container.addView(header)
 
-        // 2. Lišta serverů H · B · A · C · D · E · F · G
         val worldScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             setPadding(0, dp(5), 0, dp(3))
@@ -537,7 +739,6 @@ class FoeOverlayService : AccessibilityService() {
         worldScroll.addView(worldRow)
         container.addView(worldScroll)
 
-        // 3. Stav úrovně + přepínač Cizí VB / Moje VB
         val subRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -560,7 +761,6 @@ class FoeOverlayService : AccessibilityService() {
         })
         container.addView(subRow)
 
-        // 4. Rychlá lišta koeficientů / editor poměrů pro jednotlivé pozice
         val presets = if (activeTier == PrestigeTier.GOLD) settings.goldPresets else settings.copperPresets
         val presetScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -615,7 +815,6 @@ class FoeOverlayService : AccessibilityService() {
             container.addView(buildInlineMultiplierPad(settings, world, activeTier, placesCount, cardBg, textPrimary, tierAccent, slateBtn))
         }
 
-        // 5. Seznam pozic P1..P5 / P1..P7
         val maxListH = (resources.displayMetrics.heightPixels * 0.48f).toInt().coerceAtLeast(dp(115))
         val scroll = ScrollView(this)
         val rowsBox = LinearLayout(this).apply {
@@ -654,7 +853,7 @@ class FoeOverlayService : AccessibilityService() {
                     if (row.isChosenLockedNow) greenSafe else slateBtn,
                     Color.WHITE
                 ) {
-                    if (row.chosenDeposit > 0) AndroidHammerBridge.copyToClipboard("P${row.place}", row.chosenDeposit.toString())
+                    if (row.chosenDeposit > 0) applyFpAmountToGameOrClipboard("P${row.place}", row.chosenDeposit)
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
@@ -669,7 +868,7 @@ class FoeOverlayService : AccessibilityService() {
                 }
                 val snipeBg = if ((row.profitAtSnipe ?: -1) >= 0 && row.minSnipeDeposit != null) copperAccent else Color.parseColor("#FF475569")
                 line.addView(smallPillButton(snipeText, snipeBg, Color.WHITE) {
-                    row.minSnipeDeposit?.let { AndroidHammerBridge.copyToClipboard("Podhoz P${row.place}", it.toString()) }
+                    row.minSnipeDeposit?.let { applyFpAmountToGameOrClipboard("Podhoz P${row.place}", it) }
                 })
             } else {
                 val checked = row.place in selectedThreadPlaces
@@ -712,7 +911,7 @@ class FoeOverlayService : AccessibilityService() {
                     else -> Triple("Po P${row.waitAfterPlace ?: (row.place - 1)} +${HammerCalculator.formatFp(row.ownerStepAfterPrev)}", slateBtn, row.ownerStepAfterPrev)
                 }
                 line.addView(smallPillButton(statusLabel, statusBg, Color.WHITE) {
-                    if (copyAmount > 0) AndroidHammerBridge.copyToClipboard("Dohodit", copyAmount.toString())
+                    if (copyAmount > 0) applyFpAmountToGameOrClipboard("Dohodit", copyAmount)
                 })
             }
             rowsBox.addView(line)
