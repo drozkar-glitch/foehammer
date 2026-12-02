@@ -1,9 +1,6 @@
 package cz.mares.foehammer
 
 import android.accessibilityservice.AccessibilityService
-import android.accessibilityservice.GestureDescription
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -17,7 +14,7 @@ import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Display
@@ -26,14 +23,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
-import android.view.inputmethod.EditorInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,11 +36,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
 import kotlin.math.abs
-import kotlin.math.min
 
 class FoeOverlayService : AccessibilityService() {
 
@@ -61,11 +53,11 @@ class FoeOverlayService : AccessibilityService() {
     private var manualPreviewActive = false
     private var isPanelOpen = false
     private var isScanning = false
-    private var isInjectingFp = false
     private var isOwnerMode = false
 
-    private var lastScreenshotW = 0
-    private var lastScreenshotH = 0
+    private var scanEpoch = 0L
+    private var suppressAutoScanUntilMs = 0L
+    private var nonGbScreenCount = 0
 
     private var customPadOpen = false
     private var customPadText = ""
@@ -79,7 +71,8 @@ class FoeOverlayService : AccessibilityService() {
     private var ownerFp: Int = 0
     private var mergedInvestors: List<Int> = emptyList()
     private var lastMergeSignature: String = ""
-    private var dismissedSignature: String = ""
+    private var lastWindowKey: String = ""
+    private var dismissedWindowKey: String = ""
     private val selectedThreadPlaces = mutableSetOf(1, 2, 3, 4, 5, 6, 7)
 
     override fun onServiceConnected() {
@@ -173,6 +166,14 @@ class FoeOverlayService : AccessibilityService() {
             p.contains("accessibility")
     }
 
+    private fun isKeyboardVisible(): Boolean {
+        return try {
+            windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun onInterrupt() {}
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -216,14 +217,15 @@ class FoeOverlayService : AccessibilityService() {
         serviceScope.launch {
             while (isActive) {
                 delay(1350L)
+                if (SystemClock.elapsedRealtime() < suppressAutoScanUntilMs) continue
                 val s = AndroidHammerBridge.loadSettings()
                 if (inActualFoeGame &&
                     s.overlayBubbleEnabled &&
                     s.autoScanEnabled &&
                     Settings.canDrawOverlays(this@FoeOverlayService) &&
                     !isScanning &&
-                    !isInjectingFp &&
-                    !customPadOpen
+                    !customPadOpen &&
+                    !isKeyboardVisible()
                 ) {
                     captureAndAnalyze(forceScan = false, manualTrigger = false)
                 }
@@ -274,6 +276,7 @@ class FoeOverlayService : AccessibilityService() {
             if (isPanelOpen) {
                 closePanel(markDismissed = true)
             } else {
+                dismissedWindowKey = ""
                 openPanel()
                 if (inActualFoeGame) {
                     serviceScope.launch { captureAndAnalyze(forceScan = true, manualTrigger = true) }
@@ -319,232 +322,68 @@ class FoeOverlayService : AccessibilityService() {
     }
 
     private fun closePanel(markDismissed: Boolean) {
-        if (markDismissed && lastMergeSignature.isNotBlank()) {
-            dismissedSignature = lastMergeSignature
+        scanEpoch++
+        if (markDismissed) {
+            dismissedWindowKey = lastWindowKey.ifBlank {
+                "${currentBuilding.id}_${targetLevel}_${totalLevelFp}"
+            }
+            suppressAutoScanUntilMs = SystemClock.elapsedRealtime() + 2200L
         }
         customPadOpen = false
         isPanelOpen = false
-        panelRoot?.let {
-            try { windowManager?.removeView(it) } catch (_: Throwable) {}
-        }
+        val root = panelRoot
         panelRoot = null
         panelParams = null
+        if (root != null) {
+            root.visibility = View.GONE
+            try {
+                windowManager?.removeViewImmediate(root)
+            } catch (_: Throwable) {
+                try { windowManager?.removeView(root) } catch (_: Throwable) {}
+            }
+        }
         if (!inActualFoeGame && manualPreviewActive) {
             manualPreviewActive = false
             removeOverlayViews()
         }
     }
 
+    private fun copyAndCollapse(label: String, text: String) {
+        if (text.isBlank()) return
+        closePanel(markDismissed = true)
+        AndroidHammerBridge.copyToClipboard(label, text)
+    }
+
     private fun removeOverlayViews() {
+        scanEpoch++
         customPadOpen = false
         isPanelOpen = false
         panelRoot?.let {
-            try { windowManager?.removeView(it) } catch (_: Throwable) {}
+            it.visibility = View.GONE
+            try { windowManager?.removeViewImmediate(it) } catch (_: Throwable) {
+                try { windowManager?.removeView(it) } catch (_: Throwable) {}
+            }
         }
         panelRoot = null
         panelParams = null
         bubbleView?.let {
-            try { windowManager?.removeView(it) } catch (_: Throwable) {}
+            it.visibility = View.GONE
+            try { windowManager?.removeViewImmediate(it) } catch (_: Throwable) {
+                try { windowManager?.removeView(it) } catch (_: Throwable) {}
+            }
         }
         bubbleView = null
         bubbleParams = null
     }
 
-    private fun applyFpAmountToGameOrClipboard(label: String, amount: Int) {
-        if (amount <= 0) return
-        if (!inActualFoeGame) {
-            AndroidHammerBridge.copyToClipboard(label, amount.toString())
-            return
-        }
-        serviceScope.launch {
-            injectFpIntoFoeWindow(label, amount)
-        }
-    }
-
-    private suspend fun injectFpIntoFoeWindow(label: String, amount: Int) {
-        if (isInjectingFp) return
-        isInjectingFp = true
-        val digits = amount.toString()
-        copySilentlyToClipboard(label, digits)
-
-        try {
-            closePanel(markDismissed = true)
-            delay(100L)
-
-            if (tryWriteToOpenEditor(digits)) {
-                return
-            }
-
-            val (screenW, screenH) = resolveDisplaySize()
-            val w = screenW.toFloat()
-            val h = screenH.toFloat()
-            val mW = min(w, 1.531f * h)
-            val mLeft = (w - mW) / 2f
-            val tapX = mLeft + 0.730f * mW
-            val tapY = 0.474f * h
-
-            val tapped = dispatchTapGesture(tapX, tapY, screenW, screenH)
-            if (!tapped) {
-                Toast.makeText(this, "Zkopírováno do schránky: $digits", Toast.LENGTH_SHORT).show()
-                return
-            }
-
-            delay(180L)
-            var written = false
-            for (attempt in 0 until 14) {
-                if (tryWriteToOpenEditor(digits)) {
-                    written = true
-                    break
-                }
-                delay(75L)
-            }
-
-            if (!written) {
-                Toast.makeText(this, "Zkopírováno do schránky: $digits", Toast.LENGTH_SHORT).show()
-            }
-        } finally {
-            delay(150L)
-            isInjectingFp = false
-        }
-    }
-
-    private suspend fun tryWriteToOpenEditor(digits: String): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val im = try { inputMethod } catch (_: Throwable) { null }
-            if (im != null && im.currentInputStarted) {
-                val ic = im.currentInputConnection
-                if (ic != null) {
-                    try {
-                        ic.performContextMenuAction(android.R.id.selectAll)
-                        ic.commitText("", 1, null)
-                        ic.deleteSurroundingText(24, 24)
-                        ic.commitText(digits, 1, null)
-                        delay(80L)
-                        ic.performEditorAction(EditorInfo.IME_ACTION_DONE)
-                        return true
-                    } catch (_: Throwable) {}
-                }
-            }
-        }
-
-        val editNode = findEditableNode() ?: return false
-        return try {
-            editNode.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-            val args = Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, digits)
-            }
-            val ok = editNode.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-            if (ok) {
-                delay(80L)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    editNode.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-                }
-            }
-            ok
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
-    private fun findEditableNode(): AccessibilityNodeInfo? {
-        try {
-            val activeRoot = rootInActiveWindow
-            if (activeRoot != null && activeRoot.packageName?.toString() != packageName) {
-                val focused = activeRoot.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                if (focused != null && (focused.isEditable || focused.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
-                    return focused
-                }
-                findEditableInTree(activeRoot)?.let { return it }
-            }
-
-            for (win in windows) {
-                val root = win.root ?: continue
-                val winPkg = root.packageName?.toString() ?: ""
-                if (winPkg == packageName || winPkg == "com.android.systemui") continue
-                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-                if (focused != null && (focused.isEditable || focused.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
-                    return focused
-                }
-                findEditableInTree(root)?.let { return it }
-            }
-        } catch (_: Throwable) {}
-        return null
-    }
-
-    private fun findEditableInTree(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (node == null) return null
-        if (node.isVisibleToUser && (node.isEditable || node.className?.toString()?.contains("EditText", ignoreCase = true) == true)) {
-            return node
-        }
-        val count = node.childCount
-        for (i in 0 until count) {
-            val found = findEditableInTree(node.getChild(i))
-            if (found != null) return found
-        }
-        return null
-    }
-
-    private fun resolveDisplaySize(): Pair<Int, Int> {
-        val wm = windowManager
-        val realPair: Pair<Int, Int> = if (wm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val b = wm.maximumWindowMetrics.bounds
-            if (b.width() > 0 && b.height() > 0) b.width() to b.height()
-            else resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
-        } else {
-            resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
-        }
-        if (lastScreenshotW > 0 &&
-            lastScreenshotH > 0 &&
-            (lastScreenshotW > lastScreenshotH) == (realPair.first > realPair.second)
-        ) {
-            return lastScreenshotW to lastScreenshotH
-        }
-        return realPair
-    }
-
-    private suspend fun dispatchTapGesture(
-        x: Float,
-        y: Float,
-        screenW: Int,
-        screenH: Int
-    ): Boolean = suspendCancellableCoroutine { cont ->
-        try {
-            val safeX = x.coerceIn(2f, (screenW - 2).coerceAtLeast(4).toFloat())
-            val safeY = y.coerceIn(2f, (screenH - 2).coerceAtLeast(4).toFloat())
-            val clickPath = Path().apply { moveTo(safeX, safeY) }
-            val stroke = GestureDescription.StrokeDescription(clickPath, 0L, 55L)
-            val gesture = GestureDescription.Builder().addStroke(stroke).build()
-            val dispatched = dispatchGesture(
-                gesture,
-                object : GestureResultCallback() {
-                    override fun onCompleted(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(true)
-                    }
-
-                    override fun onCancelled(gestureDescription: GestureDescription?) {
-                        if (cont.isActive) cont.resume(false)
-                    }
-                },
-                null
-            )
-            if (!dispatched && cont.isActive) {
-                cont.resume(false)
-            }
-        } catch (_: Throwable) {
-            if (cont.isActive) cont.resume(false)
-        }
-    }
-
-    private fun copySilentlyToClipboard(label: String, text: String) {
-        try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-            cm.setPrimaryClip(ClipData.newPlainText(label, text))
-        } catch (_: Throwable) {}
-    }
-
     private suspend fun captureAndAnalyze(forceScan: Boolean, manualTrigger: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isScanning || isInjectingFp) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isScanning) return
+        if (manualTrigger) {
+            dismissedWindowKey = ""
+        }
+        val myEpoch = ++scanEpoch
         isScanning = true
+
         val restorePanel = manualTrigger && panelRoot?.visibility == View.VISIBLE
         if (restorePanel) {
             panelRoot?.visibility = View.INVISIBLE
@@ -558,10 +397,11 @@ class FoeOverlayService : AccessibilityService() {
                 mainExecutor,
                 object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
-                        if (restorePanel) {
+                        if (restorePanel && isPanelOpen) {
                             panelRoot?.visibility = View.VISIBLE
-                            bubbleView?.visibility = View.VISIBLE
                         }
+                        bubbleView?.visibility = View.VISIBLE
+
                         val softBmp: Bitmap? = try {
                             val hb = screenshot.hardwareBuffer
                             val cs = screenshot.colorSpace
@@ -577,8 +417,6 @@ class FoeOverlayService : AccessibilityService() {
                             isScanning = false
                             return
                         }
-                        lastScreenshotW = softBmp.width
-                        lastScreenshotH = softBmp.height
                         serviceScope.launch {
                             val parsed = withContext(Dispatchers.Default) {
                                 try {
@@ -587,34 +425,46 @@ class FoeOverlayService : AccessibilityService() {
                                     softBmp.recycle()
                                 }
                             }
-                            if (parsed != null) {
-                                applyDetectedScreen(parsed, manualTrigger)
+                            if (myEpoch == scanEpoch) {
+                                if (parsed != null) {
+                                    nonGbScreenCount = 0
+                                    applyDetectedScreen(parsed, manualTrigger)
+                                } else if (!manualTrigger && !isKeyboardVisible()) {
+                                    nonGbScreenCount++
+                                    if (nonGbScreenCount >= 2) {
+                                        lastWindowKey = ""
+                                        dismissedWindowKey = ""
+                                    }
+                                }
                             }
                             isScanning = false
                         }
                     }
 
                     override fun onFailure(errorCode: Int) {
-                        if (restorePanel) {
+                        if (restorePanel && isPanelOpen) {
                             panelRoot?.visibility = View.VISIBLE
-                            bubbleView?.visibility = View.VISIBLE
                         }
+                        bubbleView?.visibility = View.VISIBLE
                         isScanning = false
                     }
                 }
             )
         } catch (_: Throwable) {
-            if (restorePanel) {
+            if (restorePanel && isPanelOpen) {
                 panelRoot?.visibility = View.VISIBLE
-                bubbleView?.visibility = View.VISIBLE
             }
+            bubbleView?.visibility = View.VISIBLE
             isScanning = false
         }
     }
 
     private fun applyDetectedScreen(det: DetectedGbScreen, manualTrigger: Boolean) {
         AndroidHammerBridge.saveLearnedLevelCost(det.building.id, det.targetLevel, det.totalLevelFp)
-        val sig = "${det.building.id}_${det.targetLevel}_${det.totalLevelFp}_${det.currentTotalFp}"
+        val windowKey = "${det.building.id}_${det.targetLevel}_${det.totalLevelFp}"
+        val sig = "${windowKey}_${det.currentTotalFp}"
+
+        lastWindowKey = windowKey
         currentBuilding = det.building
         targetLevel = det.targetLevel
         forcedTier = det.forcedTier
@@ -630,8 +480,10 @@ class FoeOverlayService : AccessibilityService() {
             ownerFp = det.ownerFpVisible ?: (det.currentTotalFp - det.visibleInvestorsFp.sum()).coerceAtLeast(0)
         }
 
-        if (manualTrigger || sig != dismissedSignature) {
-            if (!isPanelOpen) openPanel() else renderPanel()
+        when {
+            manualTrigger -> if (!isPanelOpen) openPanel() else renderPanel()
+            isPanelOpen -> renderPanel()
+            windowKey != dismissedWindowKey -> openPanel()
         }
     }
 
@@ -853,7 +705,7 @@ class FoeOverlayService : AccessibilityService() {
                     if (row.isChosenLockedNow) greenSafe else slateBtn,
                     Color.WHITE
                 ) {
-                    if (row.chosenDeposit > 0) applyFpAmountToGameOrClipboard("P${row.place}", row.chosenDeposit)
+                    if (row.chosenDeposit > 0) copyAndCollapse("P${row.place}", row.chosenDeposit.toString())
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
@@ -868,7 +720,7 @@ class FoeOverlayService : AccessibilityService() {
                 }
                 val snipeBg = if ((row.profitAtSnipe ?: -1) >= 0 && row.minSnipeDeposit != null) copperAccent else Color.parseColor("#FF475569")
                 line.addView(smallPillButton(snipeText, snipeBg, Color.WHITE) {
-                    row.minSnipeDeposit?.let { applyFpAmountToGameOrClipboard("Podhoz P${row.place}", it) }
+                    row.minSnipeDeposit?.let { copyAndCollapse("Podhoz P${row.place}", it.toString()) }
                 })
             } else {
                 val checked = row.place in selectedThreadPlaces
@@ -899,7 +751,7 @@ class FoeOverlayService : AccessibilityService() {
                     setPadding(dp(4), 0, dp(4), 0)
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener {
-                        if (row.chosenDeposit > 0) AndroidHammerBridge.copyToClipboard("P${row.place}", row.chosenDeposit.toString())
+                        if (row.chosenDeposit > 0) copyAndCollapse("P${row.place}", row.chosenDeposit.toString())
                     }
                 })
 
@@ -911,7 +763,7 @@ class FoeOverlayService : AccessibilityService() {
                     else -> Triple("Po P${row.waitAfterPlace ?: (row.place - 1)} +${HammerCalculator.formatFp(row.ownerStepAfterPrev)}", slateBtn, row.ownerStepAfterPrev)
                 }
                 line.addView(smallPillButton(statusLabel, statusBg, Color.WHITE) {
-                    if (copyAmount > 0) applyFpAmountToGameOrClipboard("Dohodit", copyAmount)
+                    if (copyAmount > 0) copyAndCollapse("Dohodit", copyAmount.toString())
                 })
             }
             rowsBox.addView(line)
@@ -920,7 +772,7 @@ class FoeOverlayService : AccessibilityService() {
         if (isOwnerMode) {
             rowsBox.addView(smallPillButton("📋 Zkopírovat výpis do vlákna (${world.code})", goldAccent, Color.BLACK) {
                 val msg = HammerCalculator.buildThreadMessage(world.threadPrefix, result, selectedThreadPlaces)
-                AndroidHammerBridge.copyToClipboard("Vlákno", msg)
+                copyAndCollapse("Vlákno", msg)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = dp(4)
