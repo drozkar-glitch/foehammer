@@ -13,11 +13,16 @@ data class PositionCalcRow(
     val chosenDeposit: Int,
     val myRealReturn: Int,
     val profitAtChosen: Int,
+    val isChosenOverpaid: Boolean,
+    val isChosenExceedsRemaining: Boolean,
     val isChosenLockedNow: Boolean,
     val missingForChosenLock: Int,
     val minSnipeDeposit: Int?,
     val snipeEffectiveMult: Double?,
     val profitAtSnipe: Int?,
+    val validSnipeDeposit: Int?,
+    val validSnipeProfit: Int?,
+    val validSnipeMult: Double?,
     val isSlotAlreadyTaken: Boolean,
     val takenByInvestorFp: Int?,
     val canPrimeNow: Boolean,
@@ -217,7 +222,6 @@ object HammerCalculator {
 
         val baseRewards = computeBaseRewards(totalLevelFp, targetLevel, tier, customBaseOverrides)
 
-        // Simulace postupného pojišťování pozic (podpora klesajících poměrů např. 1,73 -> 1,69 -> 1,3 -> 1,2)
         val simUnassigned = sortedInvestors.toMutableList()
         var simPlacedInvestorsSum = 0
         var prevOwnerTotalNeeded = 0
@@ -233,20 +237,18 @@ object HammerCalculator {
             }
             val realReturn = calcGameReturn(base, myRealMultiplier)
             val profitChosen = realReturn - chosenDeposit
+            val holderAtPlace = sortedInvestors.getOrNull(place - 1)
+            val overpaid = holderAtPlace != null && chosenDeposit > 0 && holderAtPlace >= chosenDeposit
+            val exceedsRemaining = chosenDeposit > remainingFp
 
-            val lockedNow = chosenDeposit in 1..remainingFp &&
+            val lockedNow = !overpaid && !exceedsRemaining && chosenDeposit > 0 &&
                 isDepositLockedForPlace(chosenDeposit, place, remainingFp, sortedInvestors)
 
-            val missingLock = if (totalLevelFp <= 0 || chosenDeposit <= 0 || lockedNow) {
+            val missingLock = if (totalLevelFp <= 0 || chosenDeposit <= 0 || lockedNow || overpaid) {
                 0
             } else {
-                val holderAtPlace = sortedInvestors.getOrElse(place - 1) { 0 }
-                if (chosenDeposit <= holderAtPlace) {
-                    0
-                } else {
-                    val neededRem = findMaxSafeRemainingForDeposit(chosenDeposit, place, sortedInvestors)
-                    (remainingFp - neededRem).coerceAtLeast(1)
-                }
+                val neededRem = findMaxSafeRemainingForDeposit(chosenDeposit, place, sortedInvestors)
+                (remainingFp - neededRem).coerceAtLeast(1)
             }
 
             val snipeDeposit = findMinSnipeDeposit(place, remainingFp, sortedInvestors)
@@ -256,6 +258,17 @@ object HammerCalculator {
                 null
             }
             val snipeProfit = snipeDeposit?.let { realReturn - it }
+
+            // Jistý podhoz mimo cech: 100% neohrozitelný A ZÁROVEŇ striktně nižší než můj bonus (a bez prodělku)
+            val validSnipe = snipeDeposit?.takeIf {
+                chosenDeposit > 0 && it < chosenDeposit && it <= realReturn
+            }
+            val validProfit = validSnipe?.let { realReturn - it }
+            val validMult = if (validSnipe != null && base > 0) {
+                validSnipe.toDouble() / base.toDouble()
+            } else {
+                null
+            }
 
             val topUnassigned = simUnassigned.firstOrNull()
             val slotTaken = chosenDeposit > 0 && topUnassigned != null && topUnassigned >= chosenDeposit
@@ -300,11 +313,16 @@ object HammerCalculator {
                 chosenDeposit = chosenDeposit,
                 myRealReturn = realReturn,
                 profitAtChosen = profitChosen,
+                isChosenOverpaid = overpaid,
+                isChosenExceedsRemaining = exceedsRemaining,
                 isChosenLockedNow = lockedNow,
                 missingForChosenLock = missingLock,
                 minSnipeDeposit = snipeDeposit,
                 snipeEffectiveMult = snipeMult,
                 profitAtSnipe = snipeProfit,
+                validSnipeDeposit = validSnipe,
+                validSnipeProfit = validProfit,
+                validSnipeMult = validMult,
                 isSlotAlreadyTaken = slotTaken,
                 takenByInvestorFp = takenFp,
                 canPrimeNow = canPrimeNow,
@@ -312,7 +330,7 @@ object HammerCalculator {
                 ownerTotalNeeded = reqOwnerTotal,
                 ownerAddNow = ownerAddNow,
                 ownerStepAfterPrev = stepAfterPrev,
-                existingHolderFp = sortedInvestors.getOrNull(place - 1)
+                existingHolderFp = holderAtPlace
             )
         }
 
