@@ -18,8 +18,13 @@ data class PositionCalcRow(
     val minSnipeDeposit: Int?,
     val snipeEffectiveMult: Double?,
     val profitAtSnipe: Int?,
+    val isSlotAlreadyTaken: Boolean,
+    val takenByInvestorFp: Int?,
+    val canPrimeNow: Boolean,
+    val waitAfterPlace: Int?,
     val ownerTotalNeeded: Int,
     val ownerAddNow: Int,
+    val ownerStepAfterPrev: Int,
     val existingHolderFp: Int?
 )
 
@@ -208,11 +213,15 @@ object HammerCalculator {
             ?.coerceIn(0, totalLevelFp.coerceAtLeast(0))
             ?: computedTotal
         val remainingFp = (totalLevelFp - currentTotalFp).coerceAtLeast(0)
+        val effectiveOwnerAlreadyIn = max(safeOwnerFp, (currentTotalFp - investorsSum).coerceAtLeast(0))
 
         val baseRewards = computeBaseRewards(totalLevelFp, targetLevel, tier, customBaseOverrides)
 
-        var cumulativeExpectedDepositsBefore = 0
+        // Simulace postupného pojišťování pozic (podpora klesajících poměrů např. 1,73 -> 1,69 -> 1,3 -> 1,2)
+        val simUnassigned = sortedInvestors.toMutableList()
+        var simPlacedInvestorsSum = 0
         var prevOwnerTotalNeeded = 0
+        var firstOpenOwnerNeeded: Int? = null
 
         val rows = (1..placesCount).map { place ->
             val base = baseRewards[place - 1]
@@ -248,23 +257,41 @@ object HammerCalculator {
             }
             val snipeProfit = snipeDeposit?.let { realReturn - it }
 
-            val existingForSlot = sortedInvestors.getOrNull(place - 1)
-            val trailingInvestor = sortedInvestors.getOrElse(place) { 0 }
-            val slotEffectiveDeposit = existingForSlot ?: chosenDeposit
-            val rawOwnerNeededForThisPlace = if (totalLevelFp <= 0 || chosenDeposit <= 0) {
-                prevOwnerTotalNeeded
-            } else {
-                max(
-                    prevOwnerTotalNeeded,
-                    (totalLevelFp - cumulativeExpectedDepositsBefore - 2 * slotEffectiveDeposit + trailingInvestor)
-                        .coerceAtLeast(0)
-                )
-            }
-            prevOwnerTotalNeeded = rawOwnerNeededForThisPlace
-            cumulativeExpectedDepositsBefore += slotEffectiveDeposit
+            val topUnassigned = simUnassigned.firstOrNull()
+            val slotTaken = chosenDeposit > 0 && topUnassigned != null && topUnassigned >= chosenDeposit
+            val takenFp: Int?
+            val reqOwnerTotal: Int
+            val stepAfterPrev: Int
 
-            val effectiveOwnerAlreadyIn = max(safeOwnerFp, (currentTotalFp - investorsSum).coerceAtLeast(0))
-            val ownerAddNow = (rawOwnerNeededForThisPlace - effectiveOwnerAlreadyIn).coerceAtLeast(0)
+            if (slotTaken) {
+                takenFp = simUnassigned.removeAt(0)
+                reqOwnerTotal = prevOwnerTotalNeeded
+                stepAfterPrev = 0
+                simPlacedInvestorsSum += takenFp
+            } else {
+                takenFp = null
+                val otherTrailingSum = simUnassigned.drop(1).sum()
+                reqOwnerTotal = if (totalLevelFp <= 0 || chosenDeposit <= 0) {
+                    prevOwnerTotalNeeded
+                } else {
+                    max(
+                        prevOwnerTotalNeeded,
+                        (totalLevelFp - simPlacedInvestorsSum - otherTrailingSum - 2 * chosenDeposit)
+                            .coerceAtLeast(0)
+                    )
+                }
+                stepAfterPrev = (reqOwnerTotal - prevOwnerTotalNeeded).coerceAtLeast(0)
+                prevOwnerTotalNeeded = reqOwnerTotal
+                if (firstOpenOwnerNeeded == null && chosenDeposit > 0) {
+                    firstOpenOwnerNeeded = reqOwnerTotal
+                }
+                simPlacedInvestorsSum += chosenDeposit
+            }
+
+            val canPrimeNow = !slotTaken &&
+                (firstOpenOwnerNeeded == null || reqOwnerTotal <= firstOpenOwnerNeeded!!)
+            val waitAfter = if (!slotTaken && !canPrimeNow && place > 1) place - 1 else null
+            val ownerAddNow = if (slotTaken) 0 else (reqOwnerTotal - effectiveOwnerAlreadyIn).coerceAtLeast(0)
 
             PositionCalcRow(
                 place = place,
@@ -278,9 +305,14 @@ object HammerCalculator {
                 minSnipeDeposit = snipeDeposit,
                 snipeEffectiveMult = snipeMult,
                 profitAtSnipe = snipeProfit,
-                ownerTotalNeeded = rawOwnerNeededForThisPlace,
+                isSlotAlreadyTaken = slotTaken,
+                takenByInvestorFp = takenFp,
+                canPrimeNow = canPrimeNow,
+                waitAfterPlace = waitAfter,
+                ownerTotalNeeded = reqOwnerTotal,
                 ownerAddNow = ownerAddNow,
-                existingHolderFp = existingForSlot
+                ownerStepAfterPrev = stepAfterPrev,
+                existingHolderFp = sortedInvestors.getOrNull(place - 1)
             )
         }
 
@@ -290,7 +322,7 @@ object HammerCalculator {
             tier = tier,
             totalLevelFp = totalLevelFp,
             currentTotalFp = currentTotalFp,
-            ownerCurrentFp = safeOwnerFp,
+            ownerCurrentFp = effectiveOwnerAlreadyIn,
             remainingFp = remainingFp,
             placesCount = placesCount,
             positions = rows
@@ -347,7 +379,7 @@ object HammerCalculator {
         showPointsInParens: Boolean = true
     ): String {
         val chosenRows = result.positions
-            .filter { it.place in selectedPlaces && it.chosenDeposit > 0 }
+            .filter { !it.isSlotAlreadyTaken && it.place in selectedPlaces && it.chosenDeposit > 0 }
             .sortedByDescending { it.place }
         val head = buildString {
             if (prefix.isNotBlank()) {

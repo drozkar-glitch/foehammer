@@ -47,13 +47,15 @@ class FoeOverlayService : AccessibilityService() {
     private var panelRoot: FrameLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
 
-    private var inSupportedApp = false
     private var inActualFoeGame = false
+    private var manualPreviewActive = false
     private var isPanelOpen = false
     private var isScanning = false
     private var isOwnerMode = false
+
     private var customPadOpen = false
     private var customPadText = ""
+    private val ownerEditPlaces = mutableSetOf(1)
 
     private var currentBuilding: FoeBuilding = FoeBuildingsCatalog.byId("arc")
     private var targetLevel: Int = 100
@@ -71,12 +73,21 @@ class FoeOverlayService : AccessibilityService() {
         AndroidBridgeHolder.init(applicationContext)
         AndroidBridgeHolder.serviceRunning = true
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
         AndroidBridgeHolder.onSettingsUpdated = {
             serviceScope.launch {
                 syncVisibility()
                 if (isPanelOpen) renderPanel()
             }
         }
+        AndroidBridgeHolder.onPreviewRequested = {
+            serviceScope.launch {
+                manualPreviewActive = true
+                syncVisibility()
+                openPanel()
+            }
+        }
+
         syncVisibility()
         startAutoScanLoop()
     }
@@ -97,7 +108,11 @@ class FoeOverlayService : AccessibilityService() {
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || isFoe) {
             inActualFoeGame = isFoe
-            inSupportedApp = isFoe || isSelf
+            if (isFoe) {
+                manualPreviewActive = false
+            } else if (!isSelf) {
+                manualPreviewActive = false
+            }
             syncVisibility()
         }
     }
@@ -112,6 +127,7 @@ class FoeOverlayService : AccessibilityService() {
     override fun onDestroy() {
         AndroidBridgeHolder.serviceRunning = false
         AndroidBridgeHolder.onSettingsUpdated = null
+        AndroidBridgeHolder.onPreviewRequested = null
         removeOverlayViews()
         serviceScope.cancel()
         super.onDestroy()
@@ -138,7 +154,7 @@ class FoeOverlayService : AccessibilityService() {
     private fun syncVisibility() {
         val s = AndroidHammerBridge.loadSettings()
         val shouldShow = s.overlayBubbleEnabled &&
-            inSupportedApp &&
+            (inActualFoeGame || manualPreviewActive) &&
             Settings.canDrawOverlays(this)
         if (shouldShow) {
             ensureBubbleAdded()
@@ -158,7 +174,7 @@ class FoeOverlayService : AccessibilityService() {
     private fun ensureBubbleAdded() {
         if (bubbleView != null) return
         val wm = windowManager ?: return
-        val sizePx = dp(52)
+        val sizePx = dp(50)
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -167,8 +183,8 @@ class FoeOverlayService : AccessibilityService() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(14)
-            y = dp(110)
+            x = dp(12)
+            y = dp(120)
         }
         val view = HammerBubbleView(this)
         attachDragAndClick(view, params, onTap = {
@@ -193,7 +209,7 @@ class FoeOverlayService : AccessibilityService() {
         val wm = windowManager ?: return
         if (panelRoot == null) {
             val screenW = resources.displayMetrics.widthPixels
-            val panelW = dp(356).coerceAtMost((screenW * 0.92f).toInt())
+            val panelW = dp(364).coerceAtMost((screenW * 0.94f).toInt())
             val params = WindowManager.LayoutParams(
                 panelW,
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -202,8 +218,8 @@ class FoeOverlayService : AccessibilityService() {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = dp(72).coerceAtMost((screenW - panelW).coerceAtLeast(0))
-                y = dp(24)
+                x = dp(66).coerceAtMost((screenW - panelW).coerceAtLeast(0))
+                y = dp(20)
             }
             val root = FrameLayout(this)
             try {
@@ -229,10 +245,20 @@ class FoeOverlayService : AccessibilityService() {
         }
         panelRoot = null
         panelParams = null
+        if (!inActualFoeGame && manualPreviewActive) {
+            manualPreviewActive = false
+            removeOverlayViews()
+        }
     }
 
     private fun removeOverlayViews() {
-        closePanel(markDismissed = false)
+        customPadOpen = false
+        isPanelOpen = false
+        panelRoot?.let {
+            try { windowManager?.removeView(it) } catch (_: Throwable) {}
+        }
+        panelRoot = null
+        panelParams = null
         bubbleView?.let {
             try { windowManager?.removeView(it) } catch (_: Throwable) {}
         }
@@ -311,8 +337,7 @@ class FoeOverlayService : AccessibilityService() {
 
         if (sig == lastMergeSignature) {
             if (det.ownerFpVisible != null) ownerFp = det.ownerFpVisible
-            val combined = (mergedInvestors + det.visibleInvestorsFp).distinct().sortedDescending()
-            mergedInvestors = combined
+            mergedInvestors = (mergedInvestors + det.visibleInvestorsFp).distinct().sortedDescending()
         } else {
             lastMergeSignature = sig
             mergedInvestors = det.visibleInvestorsFp
@@ -333,18 +358,26 @@ class FoeOverlayService : AccessibilityService() {
         root.removeAllViews()
 
         val dark = isDarkTheme()
-        val bgColor = if (dark) Color.parseColor("#F2141923") else Color.parseColor("#F5FFFFFF")
-        val cardBg = if (dark) Color.parseColor("#FF1E2636") else Color.parseColor("#FFF2F4F8")
-        val textPrimary = if (dark) Color.parseColor("#FFF8FAFC") else Color.parseColor("#FF111827")
-        val textSecondary = if (dark) Color.parseColor("#FF94A3B8") else Color.parseColor("#FF4B5563")
+        val bgColor = if (dark) Color.parseColor("#F4121824") else Color.parseColor("#F7FFFFFF")
+        val cardBg = if (dark) Color.parseColor("#FF1E2738") else Color.parseColor("#FFEFF3F8")
+        val textPrimary = if (dark) Color.parseColor("#FFF8FAFC") else Color.parseColor("#FF0F172A")
+        val textSecondary = if (dark) Color.parseColor("#FF94A3B8") else Color.parseColor("#FF475569")
         val goldAccent = Color.parseColor("#FFF59E0B")
         val copperAccent = Color.parseColor("#FFD97736")
         val greenSafe = Color.parseColor("#FF10B981")
+        val slateBtn = Color.parseColor("#FF334155")
 
         val settings = AndroidHammerBridge.loadSettings()
+        val world = settings.activeWorld()
         val activeTier = HammerCalculator.resolveTier(currentBuilding, targetLevel, forcedTier)
-        val activeMult = if (activeTier == PrestigeTier.GOLD) settings.goldActiveMult else settings.copperActiveMult
-        val myBonus = if (activeTier == PrestigeTier.GOLD) settings.myGoldBonusMult else settings.myCopperBonusMult
+        val tierAccent = if (activeTier == PrestigeTier.GOLD) goldAccent else copperAccent
+        val placesCount = if (activeTier == PrestigeTier.GOLD) 7 else 5
+        ownerEditPlaces.removeAll { it > placesCount }
+        if (ownerEditPlaces.isEmpty()) ownerEditPlaces.add(1)
+
+        val foreignMult = if (activeTier == PrestigeTier.GOLD) world.foreignGoldMult else world.foreignCopperMult
+        val myBonus = if (activeTier == PrestigeTier.GOLD) world.myGoldBonusMult else world.myCopperBonusMult
+        val ownerMap = world.ownerMultMap(activeTier)
 
         val result = HammerCalculator.calculate(
             building = currentBuilding,
@@ -354,7 +387,8 @@ class FoeOverlayService : AccessibilityService() {
             externalInvestorsFp = mergedInvestors,
             forcedTier = activeTier,
             explicitCurrentTotalFp = currentTotalFp,
-            globalMultiplier = activeMult,
+            globalMultiplier = foreignMult,
+            perPlaceMultipliers = if (isOwnerMode) ownerMap else emptyMap(),
             myRealMultiplier = myBonus,
             roundUpDeposits = settings.roundUpDeposits
         )
@@ -362,19 +396,18 @@ class FoeOverlayService : AccessibilityService() {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(10))
-            background = roundedBg(bgColor, dp(16), if (activeTier == PrestigeTier.GOLD) goldAccent else copperAccent, dp(1))
+            background = roundedBg(bgColor, dp(16), tierAccent, dp(1))
         }
 
-        // 1. Horní lišta (posuvná)
+        // 1. Horní posuvná lišta s budovou a akcemi
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        val tierLabel = if (activeTier == PrestigeTier.GOLD) "Zlatá · 7 míst" else "Měděná · 5 míst"
         val titleTv = TextView(this).apply {
-            text = "${currentBuilding.nameCs} · úr. $targetLevel ($tierLabel)"
-            setTextColor(if (activeTier == PrestigeTier.GOLD) goldAccent else copperAccent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            text = "${currentBuilding.nameCs} · úr. $targetLevel (${if (activeTier == PrestigeTier.GOLD) "Zlatá·7" else "Měď·5"})"
+            setTextColor(tierAccent)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -393,65 +426,116 @@ class FoeOverlayService : AccessibilityService() {
         header.addView(smallPillButton("✕", cardBg, textPrimary) { closePanel(markDismissed = true) })
         container.addView(header)
 
-        // 2. Stav úrovně + přepínač Cizí / Moje
+        // 2. Lišta serverů H · B · A · C · D · E · F · G
+        val worldScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, dp(5), 0, dp(3))
+        }
+        val worldRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        for (w in settings.enabledWorlds()) {
+            val isSel = w.code == world.code
+            worldRow.addView(smallPillButton(
+                if (isSel) "🌍 ${w.code}" else w.code,
+                if (isSel) tierAccent else cardBg,
+                if (isSel) Color.BLACK else textPrimary
+            ) {
+                AndroidHammerBridge.saveSettings(settings.copy(activeWorldCode = w.code))
+            })
+            worldRow.addView(spaceW(4))
+        }
+        worldRow.addView(TextView(this).apply {
+            text = "bonus ${HammerCalculator.formatMultiplier(myBonus)}x"
+            setTextColor(textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setPadding(dp(4), 0, dp(2), 0)
+        })
+        worldScroll.addView(worldRow)
+        container.addView(worldScroll)
+
+        // 3. Stav úrovně + přepínač Cizí VB / Moje VB
         val subRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(4))
         }
         subRow.addView(TextView(this).apply {
-            text = "${HammerCalculator.formatFp(result.currentTotalFp)} / ${HammerCalculator.formatFp(result.totalLevelFp)} (zbývá ${HammerCalculator.formatFp(result.remainingFp)})"
+            text = "${HammerCalculator.formatFp(result.currentTotalFp)}/${HammerCalculator.formatFp(result.totalLevelFp)} (zbývá ${HammerCalculator.formatFp(result.remainingFp)})"
             setTextColor(textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        subRow.addView(smallPillButton(if (isOwnerMode) "👑 Moje VB" else "🔨 Cizí VB", if (isOwnerMode) goldAccent else greenSafe, Color.WHITE) {
+        subRow.addView(smallPillButton(
+            if (isOwnerMode) "👑 Moje VB" else "🔨 Cizí VB",
+            if (isOwnerMode) goldAccent else greenSafe,
+            if (isOwnerMode) Color.BLACK else Color.WHITE
+        ) {
             isOwnerMode = !isOwnerMode
+            customPadOpen = false
             renderPanel()
         })
         container.addView(subRow)
 
-        // 3. Lišta koeficientů pro Měděnou / Zlatou
+        // 4. Rychlá lišta koeficientů / editor poměrů pro jednotlivé pozice
         val presets = if (activeTier == PrestigeTier.GOLD) settings.goldPresets else settings.copperPresets
         val presetScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (p in presets) {
-            val selected = abs(p - activeMult) < 0.0005
+
+        if (!isOwnerMode) {
+            for (p in presets) {
+                val sel = abs(p - foreignMult) < 0.0005
+                presetRow.addView(smallPillButton(
+                    HammerCalculator.formatMultiplier(p),
+                    if (sel) tierAccent else cardBg,
+                    if (sel) Color.BLACK else textPrimary
+                ) {
+                    val next = settings.updateActiveWorld { w ->
+                        if (activeTier == PrestigeTier.GOLD) w.copy(foreignGoldMult = p) else w.copy(foreignCopperMult = p)
+                    }
+                    customPadOpen = false
+                    AndroidHammerBridge.saveSettings(next)
+                })
+                presetRow.addView(spaceW(4))
+            }
+            val customLabel = "✏️ ${HammerCalculator.formatMultiplier(foreignMult)}"
+            presetRow.addView(smallPillButton(customLabel, if (customPadOpen) goldAccent else cardBg, if (customPadOpen) Color.BLACK else textPrimary) {
+                customPadOpen = !customPadOpen
+                if (customPadOpen) customPadText = HammerCalculator.formatMultiplier(foreignMult)
+                renderPanel()
+            })
+        } else {
+            val targetLabel = ownerEditPlaces.sorted().joinToString(",") { "P$it" }
             presetRow.addView(smallPillButton(
-                HammerCalculator.formatMultiplier(p),
-                if (selected) (if (activeTier == PrestigeTier.GOLD) goldAccent else copperAccent) else cardBg,
-                if (selected) Color.BLACK else textPrimary
+                if (customPadOpen) "✏️ Zavřít ($targetLabel)" else "✏️ Poměry ($targetLabel)",
+                if (customPadOpen) tierAccent else cardBg,
+                if (customPadOpen) Color.BLACK else textPrimary
             ) {
-                val updated = if (activeTier == PrestigeTier.GOLD) {
-                    settings.copy(goldActiveMult = p)
-                } else {
-                    settings.copy(copperActiveMult = p)
-                }
-                customPadOpen = false
-                AndroidHammerBridge.saveSettings(updated)
+                customPadOpen = !customPadOpen
+                val firstPlace = ownerEditPlaces.minOrNull() ?: 1
+                if (customPadOpen) customPadText = HammerCalculator.formatMultiplier(world.ownerMultForPlace(activeTier, firstPlace))
+                renderPanel()
             })
             presetRow.addView(spaceW(4))
+            for (p in presets) {
+                presetRow.addView(smallPillButton(HammerCalculator.formatMultiplier(p), cardBg, textPrimary) {
+                    val next = settings.updateActiveWorld { w -> w.withOwnerPlaceMults(activeTier, ownerEditPlaces, p) }
+                    AndroidHammerBridge.saveSettings(next)
+                })
+                presetRow.addView(spaceW(4))
+            }
         }
-        val isCustomActive = presets.none { abs(it - activeMult) < 0.0005 }
-        val customLabel = if (isCustomActive) "✏️ ${HammerCalculator.formatMultiplier(activeMult)}" else "✏️ Vlastní"
-        presetRow.addView(smallPillButton(customLabel, if (customPadOpen || isCustomActive) goldAccent else cardBg, if (customPadOpen || isCustomActive) Color.BLACK else textPrimary) {
-            customPadOpen = !customPadOpen
-            if (customPadOpen) customPadText = HammerCalculator.formatMultiplier(activeMult)
-            renderPanel()
-        })
         presetScroll.addView(presetRow)
         container.addView(presetScroll)
 
-        // Volitelná mini-klávesnice pro vlastní násobitel (bez zakrytí hry systémovou klávesnicí)
         if (customPadOpen) {
-            container.addView(buildInlineMultiplierPad(settings, activeTier, cardBg, textPrimary, goldAccent))
+            container.addView(buildInlineMultiplierPad(settings, world, activeTier, placesCount, cardBg, textPrimary, tierAccent, slateBtn))
         }
 
-        // 4. Tabulka pozic P1..P5 / P1..P7
-        val maxListH = (resources.displayMetrics.heightPixels * 0.52f).toInt().coerceAtLeast(dp(120))
-        val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
+        // 5. Seznam pozic P1..P5 / P1..P7
+        val maxListH = (resources.displayMetrics.heightPixels * 0.48f).toInt().coerceAtLeast(dp(115))
+        val scroll = ScrollView(this)
         val rowsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(6), 0, 0)
@@ -462,7 +546,7 @@ class FoeOverlayService : AccessibilityService() {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 background = roundedBg(cardBg, dp(10), Color.TRANSPARENT, 0)
-                setPadding(dp(8), dp(5), dp(8), dp(5))
+                setPadding(dp(7), dp(5), dp(7), dp(5))
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     bottomMargin = dp(4)
                 }
@@ -470,37 +554,36 @@ class FoeOverlayService : AccessibilityService() {
 
             if (!isOwnerMode) {
                 line.addView(TextView(this).apply {
-                    text = "P${row.place}\nzákl. ${HammerCalculator.formatFp(row.baseReward)}"
+                    text = "P${row.place} (${HammerCalculator.formatFp(row.baseReward)})"
                     setTextColor(textPrimary)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     typeface = Typeface.DEFAULT_BOLD
-                    layoutParams = LinearLayout.LayoutParams(dp(74), LinearLayout.LayoutParams.WRAP_CONTENT)
+                    layoutParams = LinearLayout.LayoutParams(dp(78), LinearLayout.LayoutParams.WRAP_CONTENT)
                 })
 
                 val lockTag = when {
                     row.chosenDeposit <= 0 -> "0"
                     row.existingHolderFp != null && row.existingHolderFp >= row.chosenDeposit -> "⛔ ${row.existingHolderFp}"
-                    row.isChosenLockedNow -> "🔒 Jisté"
-                    else -> "⚠️ -${HammerCalculator.formatFp(row.missingForChosenLock)}"
+                    row.isChosenLockedNow -> "🔒"
+                    else -> "⚠️-${HammerCalculator.formatFp(row.missingForChosenLock)}"
                 }
-                val nahozBtn = smallPillButton(
-                    "${HammerCalculator.formatFp(row.chosenDeposit)} ($lockTag)",
-                    if (row.isChosenLockedNow) greenSafe else Color.parseColor("#FF334155"),
+                line.addView(smallPillButton(
+                    "${HammerCalculator.formatFp(row.chosenDeposit)} $lockTag",
+                    if (row.isChosenLockedNow) greenSafe else slateBtn,
                     Color.WHITE
                 ) {
                     if (row.chosenDeposit > 0) AndroidHammerBridge.copyToClipboard("P${row.place}", row.chosenDeposit.toString())
-                }
-                line.addView(nahozBtn.apply {
+                }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 line.addView(spaceW(4))
 
                 val snipeText = if (row.minSnipeDeposit != null) {
                     val diff = row.profitAtSnipe ?: 0
-                    val sign = if (diff >= 0) "+$diff" else "$diff"
-                    "⚡ ${HammerCalculator.formatFp(row.minSnipeDeposit)} ($sign)"
+                    val s = if (diff >= 0) "+$diff" else "$diff"
+                    "⚡${HammerCalculator.formatFp(row.minSnipeDeposit)} ($s)"
                 } else {
-                    "⚡ Nelze"
+                    "⚡Nelze"
                 }
                 val snipeBg = if ((row.profitAtSnipe ?: -1) >= 0 && row.minSnipeDeposit != null) copperAccent else Color.parseColor("#FF475569")
                 line.addView(smallPillButton(snipeText, snipeBg, Color.WHITE) {
@@ -508,31 +591,54 @@ class FoeOverlayService : AccessibilityService() {
                 })
             } else {
                 val checked = row.place in selectedThreadPlaces
-                line.addView(smallPillButton(if (checked) "☑ P${row.place}" else "☐ P${row.place}", Color.TRANSPARENT, textPrimary) {
+                line.addView(smallPillButton(if (checked) "☑" else "☐", Color.TRANSPARENT, textPrimary) {
                     if (checked) selectedThreadPlaces.remove(row.place) else selectedThreadPlaces.add(row.place)
                     renderPanel()
                 })
+
+                val editingThis = customPadOpen && row.place in ownerEditPlaces
+                line.addView(smallPillButton(
+                    "P${row.place}·${HammerCalculator.formatMultiplier(row.chosenMultiplier)}",
+                    if (editingThis) tierAccent else slateBtn,
+                    if (editingThis) Color.BLACK else Color.WHITE
+                ) {
+                    ownerEditPlaces.clear()
+                    ownerEditPlaces.add(row.place)
+                    customPadText = HammerCalculator.formatMultiplier(row.chosenMultiplier)
+                    customPadOpen = true
+                    renderPanel()
+                })
+
                 line.addView(TextView(this).apply {
-                    text = "Nához: ${HammerCalculator.formatFp(row.chosenDeposit)}"
+                    text = HammerCalculator.formatFp(row.chosenDeposit)
                     setTextColor(textPrimary)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                    setPadding(dp(6), 0, dp(6), 0)
+                    typeface = Typeface.DEFAULT_BOLD
+                    gravity = Gravity.CENTER
+                    setPadding(dp(4), 0, dp(4), 0)
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                     setOnClickListener {
                         if (row.chosenDeposit > 0) AndroidHammerBridge.copyToClipboard("P${row.place}", row.chosenDeposit.toString())
                     }
                 })
-                val addLabel = if (row.ownerAddNow == 0) "🔒 Zajištěno" else "Dohodit +${HammerCalculator.formatFp(row.ownerAddNow)}"
-                line.addView(smallPillButton(addLabel, if (row.ownerAddNow == 0) greenSafe else copperAccent, Color.WHITE) {
-                    if (row.ownerAddNow > 0) AndroidHammerBridge.copyToClipboard("Dohodit", row.ownerAddNow.toString())
+
+                val (statusLabel, statusBg, copyAmount) = when {
+                    row.isSlotAlreadyTaken -> Triple("✅ ${HammerCalculator.formatFp(row.takenByInvestorFp ?: 0)}", greenSafe, 0)
+                    row.canPrimeNow && row.ownerAddNow == 0 -> Triple("🔒 Jisté", greenSafe, 0)
+                    row.canPrimeNow -> Triple("+${HammerCalculator.formatFp(row.ownerAddNow)}", copperAccent, row.ownerAddNow)
+                    row.ownerStepAfterPrev == 0 -> Triple("Společně", slateBtn, 0)
+                    else -> Triple("Po P${row.waitAfterPlace ?: (row.place - 1)} +${HammerCalculator.formatFp(row.ownerStepAfterPrev)}", slateBtn, row.ownerStepAfterPrev)
+                }
+                line.addView(smallPillButton(statusLabel, statusBg, Color.WHITE) {
+                    if (copyAmount > 0) AndroidHammerBridge.copyToClipboard("Dohodit", copyAmount.toString())
                 })
             }
             rowsBox.addView(line)
         }
 
         if (isOwnerMode) {
-            rowsBox.addView(smallPillButton("📋 Zkopírovat výpis do vlákna", goldAccent, Color.BLACK) {
-                val msg = HammerCalculator.buildThreadMessage(settings.threadPrefix, result, selectedThreadPlaces)
+            rowsBox.addView(smallPillButton("📋 Zkopírovat výpis do vlákna (${world.code})", goldAccent, Color.BLACK) {
+                val msg = HammerCalculator.buildThreadMessage(world.threadPrefix, result, selectedThreadPlaces)
                 AndroidHammerBridge.copyToClipboard("Vlákno", msg)
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
@@ -542,9 +648,7 @@ class FoeOverlayService : AccessibilityService() {
         }
 
         scroll.addView(rowsBox)
-        container.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            height = LinearLayout.LayoutParams.WRAP_CONTENT
-        })
+        container.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         scroll.post {
             if (scroll.height > maxListH) {
                 scroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxListH)
@@ -556,10 +660,13 @@ class FoeOverlayService : AccessibilityService() {
 
     private fun buildInlineMultiplierPad(
         settings: HammerSettings,
+        world: FoeWorldProfile,
         tier: PrestigeTier,
+        placesCount: Int,
         cardBg: Int,
         textColor: Int,
-        accentColor: Int
+        accentColor: Int,
+        slateBtn: Int
     ): View {
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -569,12 +676,41 @@ class FoeOverlayService : AccessibilityService() {
                 topMargin = dp(5)
             }
         }
+
+        if (isOwnerMode) {
+            val placeBar = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 0, 0, dp(4))
+            }
+            for (p in 1..placesCount) {
+                val sel = p in ownerEditPlaces
+                placeBar.addView(smallPillButton("P$p", if (sel) accentColor else slateBtn, if (sel) Color.BLACK else Color.WHITE) {
+                    if (sel && ownerEditPlaces.size > 1) ownerEditPlaces.remove(p) else ownerEditPlaces.add(p)
+                    renderPanel()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(2) }
+                })
+            }
+            placeBar.addView(smallPillButton("Vše", slateBtn, Color.WHITE) {
+                ownerEditPlaces.clear()
+                ownerEditPlaces.addAll(1..placesCount)
+                renderPanel()
+            })
+            wrap.addView(placeBar)
+        }
+
+        val targetDesc = if (isOwnerMode) {
+            "Poměr pro ${ownerEditPlaces.sorted().joinToString(",") { "P$it" }} (${world.code}): ${customPadText.ifBlank { "—" }}"
+        } else {
+            "Koeficient Cizí VB (${world.code}): ${customPadText.ifBlank { "—" }}"
+        }
         wrap.addView(TextView(this).apply {
-            text = "Koeficient náhozu: ${customPadText.ifBlank { "—" }}"
+            text = targetDesc
             setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.DEFAULT_BOLD
         })
+
         val keys = listOf(
             listOf("1", "2", "3", "4", "5"),
             listOf("6", "7", "8", "9", "0"),
@@ -586,7 +722,8 @@ class FoeOverlayService : AccessibilityService() {
                 setPadding(0, dp(3), 0, 0)
             }
             for (k in rowKeys) {
-                val btn = smallPillButton(k, if (k == "OK" || k == "💾+Lišta") accentColor else Color.parseColor("#FF334155"), if (k == "OK" || k == "💾+Lišta") Color.BLACK else Color.WHITE) {
+                val isAction = k == "OK" || k == "💾+Lišta"
+                val btn = smallPillButton(k, if (isAction) accentColor else slateBtn, if (isAction) Color.BLACK else Color.WHITE) {
                     when (k) {
                         "⌫" -> if (customPadText.isNotEmpty()) { customPadText = customPadText.dropLast(1); renderPanel() }
                         "C" -> { customPadText = ""; renderPanel() }
@@ -594,14 +731,14 @@ class FoeOverlayService : AccessibilityService() {
                         "OK", "💾+Lišta" -> {
                             val parsed = HammerCalculator.parseMultiplierInput(customPadText)
                             if (parsed != null) {
-                                val saveList = k == "💾+Lišta"
-                                val next = if (tier == PrestigeTier.GOLD) {
-                                    val list = if (saveList && settings.goldPresets.none { abs(it - parsed) < 0.0005 }) settings.goldPresets + parsed else settings.goldPresets
-                                    settings.copy(goldActiveMult = parsed, goldPresets = list)
+                                var next = if (isOwnerMode) {
+                                    settings.updateActiveWorld { w -> w.withOwnerPlaceMults(tier, ownerEditPlaces, parsed) }
                                 } else {
-                                    val list = if (saveList && settings.copperPresets.none { abs(it - parsed) < 0.0005 }) settings.copperPresets + parsed else settings.copperPresets
-                                    settings.copy(copperActiveMult = parsed, copperPresets = list)
+                                    settings.updateActiveWorld { w ->
+                                        if (tier == PrestigeTier.GOLD) w.copy(foreignGoldMult = parsed) else w.copy(foreignCopperMult = parsed)
+                                    }
                                 }
+                                if (k == "💾+Lišta") next = next.withAddedPreset(tier, parsed)
                                 customPadOpen = false
                                 AndroidHammerBridge.saveSettings(next)
                             }
@@ -622,10 +759,10 @@ class FoeOverlayService : AccessibilityService() {
         TextView(this).apply {
             text = label
             setTextColor(fgColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+            setPadding(dp(7), dp(5), dp(7), dp(5))
             background = roundedBg(bgColor, dp(8), Color.TRANSPARENT, 0)
             setOnClickListener { onClick() }
         }

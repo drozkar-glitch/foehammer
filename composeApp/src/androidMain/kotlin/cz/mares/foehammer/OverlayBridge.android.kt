@@ -18,6 +18,9 @@ object AndroidBridgeHolder {
     @Volatile
     var onSettingsUpdated: (() -> Unit)? = null
 
+    @Volatile
+    var onPreviewRequested: (() -> Unit)? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
     }
@@ -25,6 +28,7 @@ object AndroidBridgeHolder {
 
 object AndroidHammerBridge : PlatformHammerBridge {
     private const val PREFS_NAME = "foe_hammer_prefs"
+    private const val SETTINGS_KEY = "foe_hammer_settings_v2"
 
     private fun prefs() = AndroidBridgeHolder.appContext
         ?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -76,46 +80,30 @@ object AndroidHammerBridge : PlatformHammerBridge {
         } catch (_: Throwable) {}
     }
 
+    override fun showOverlayPreview() {
+        val ctx = AndroidBridgeHolder.appContext ?: return
+        if (!Settings.canDrawOverlays(ctx)) {
+            Toast.makeText(ctx, "Nejprve povol Zobrazit nad hrou", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!getOverlayStatus().isAccessibilityEnabled) {
+            Toast.makeText(ctx, "Nejprve zapni službu v Usnadnění", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AndroidBridgeHolder.onPreviewRequested?.invoke()
+    }
+
     override fun triggerOverlayRefresh() {
         AndroidBridgeHolder.onSettingsUpdated?.invoke()
     }
 
     override fun loadSettings(): HammerSettings {
-        val p = prefs() ?: return HammerSettings()
-        return HammerSettings(
-            copperActiveMult = p.getString("copperActiveMult", null)?.toDoubleOrNull() ?: 1.9,
-            goldActiveMult = p.getString("goldActiveMult", null)?.toDoubleOrNull() ?: 1.43,
-            myCopperBonusMult = p.getString("myCopperBonusMult", null)?.toDoubleOrNull() ?: 1.9,
-            myGoldBonusMult = p.getString("myGoldBonusMult", null)?.toDoubleOrNull() ?: 1.2,
-            copperPresets = parsePresets(
-                p.getString("copperPresets", null),
-                listOf(1.9, 1.92, 1.85, 1.5, 1.2, 1.0)
-            ),
-            goldPresets = parsePresets(
-                p.getString("goldPresets", null),
-                listOf(1.5, 1.43, 1.2, 1.1, 1.0, 0.9)
-            ),
-            roundUpDeposits = p.getBoolean("roundUpDeposits", true),
-            autoScanEnabled = p.getBoolean("autoScanEnabled", true),
-            overlayBubbleEnabled = p.getBoolean("overlayBubbleEnabled", true),
-            threadPrefix = p.getString("threadPrefix", "") ?: ""
-        )
+        val raw = prefs()?.getString(SETTINGS_KEY, null)
+        return HammerSettingsCodec.decode(raw)
     }
 
     override fun saveSettings(settings: HammerSettings) {
-        val p = prefs() ?: return
-        p.edit()
-            .putString("copperActiveMult", settings.copperActiveMult.toString())
-            .putString("goldActiveMult", settings.goldActiveMult.toString())
-            .putString("myCopperBonusMult", settings.myCopperBonusMult.toString())
-            .putString("myGoldBonusMult", settings.myGoldBonusMult.toString())
-            .putString("copperPresets", settings.copperPresets.joinToString(";"))
-            .putString("goldPresets", settings.goldPresets.joinToString(";"))
-            .putBoolean("roundUpDeposits", settings.roundUpDeposits)
-            .putBoolean("autoScanEnabled", settings.autoScanEnabled)
-            .putBoolean("overlayBubbleEnabled", settings.overlayBubbleEnabled)
-            .putString("threadPrefix", settings.threadPrefix)
-            .apply()
+        prefs()?.edit()?.putString(SETTINGS_KEY, HammerSettingsCodec.encode(settings))?.apply()
         AndroidBridgeHolder.onSettingsUpdated?.invoke()
     }
 
@@ -135,12 +123,6 @@ object AndroidHammerBridge : PlatformHammerBridge {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
         Toast.makeText(ctx, "Zkopírováno: $text", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun parsePresets(raw: String?, fallback: List<Double>): List<Double> {
-        if (raw.isNullOrBlank()) return fallback
-        val parsed = raw.split(';').mapNotNull { it.toDoubleOrNull() }.filter { it in 0.05..5.0 }
-        return parsed.ifEmpty { fallback }
     }
 }
 
