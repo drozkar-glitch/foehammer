@@ -1,11 +1,13 @@
 package cz.mares.foehammer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -46,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -73,11 +75,12 @@ fun App() {
             mutableStateOf((learned ?: verified)?.toString() ?: "")
         }
 
-        var isOwnerMode by remember { mutableStateOf(false) }
+        var isOwnerMode by remember { mutableStateOf(true) }
         var currentProgressText by remember { mutableStateOf("0") }
         var investorsCsv by remember { mutableStateOf("") }
         var customMultInput by remember { mutableStateOf("") }
-        var selectedPlaces by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
+        var ownerSelectedPlaces by remember { mutableStateOf(setOf(1)) }
+        var selectedThreadPlaces by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
 
         LaunchedEffect(activeTab) {
             while (activeTab == 0 && overlayStatus.isAndroid) {
@@ -91,6 +94,9 @@ fun App() {
             bridge.saveSettings(next)
         }
 
+        val activeWorld = settings.activeWorld()
+        val tierAccent = if (resolvedTier == PrestigeTier.GOLD) GoldAccent else CopperAccent
+
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
@@ -99,63 +105,71 @@ fun App() {
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
             ) {
-                // Hlavička
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "🔨 FoE Hammer PM",
-                            fontSize = 21.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "Měděné (P1 až P5) i Zlaté (P1 až P7) náhozy a podhozy",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
+                Text(
+                    text = "🔨 FoE Hammer PM",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "Aktivní svět: ${activeWorld.code} (${activeWorld.name})",
+                    fontSize = 12.sp,
+                    color = tierAccent,
+                    fontWeight = FontWeight.SemiBold
+                )
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
 
-                // Přepínač záložek
+                // Horní záložky s krátkými popisky bez zalamování
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (overlayStatus.isAndroid) {
-                        TabPill(
-                            title = "Plovoucí kladivo",
-                            selected = activeTab == 0,
-                            modifier = Modifier.weight(1f),
-                            onClick = { activeTab = 0 }
-                        )
+                        TabPill("Kladivo", activeTab == 0, Modifier.weight(1f)) { activeTab = 0 }
                     }
-                    TabPill(
-                        title = "Kalkulačka VB",
-                        selected = activeTab == 1,
-                        modifier = Modifier.weight(1f),
-                        onClick = { activeTab = 1 }
-                    )
-                    TabPill(
-                        title = "Bonusy & Lišta",
-                        selected = activeTab == 2,
-                        modifier = Modifier.weight(1f),
-                        onClick = { activeTab = 2 }
-                    )
+                    TabPill("Kalkulačka", activeTab == 1, Modifier.weight(1f)) { activeTab = 1 }
+                    TabPill("Světy", activeTab == 2, Modifier.weight(1f)) { activeTab = 2 }
                 }
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
+
+                // Rychlá lišta světů H · B · A · C · D · E · F · G
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (w in settings.enabledWorlds()) {
+                        val isSel = w.code == activeWorld.code
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 42.dp, minHeight = 36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) tierAccent else MaterialTheme.colorScheme.surface)
+                                .clickable { updateSettings(settings.copy(activeWorldCode = w.code)) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (isSel) "🌍 ${w.code}" else w.code,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSel) Color.Black else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
 
                 Column(
                     modifier = Modifier
@@ -169,7 +183,8 @@ fun App() {
                             settings = settings,
                             onUpdateSettings = ::updateSettings,
                             onOpenOverlayPerm = { bridge.openOverlayPermissionSettings() },
-                            onOpenAccessibility = { bridge.openAccessibilitySettings() }
+                            onOpenAccessibility = { bridge.openAccessibilitySettings() },
+                            onPreview = { bridge.showOverlayPreview() }
                         )
                         1 -> CalculatorSection(
                             building = selectedBuilding,
@@ -193,31 +208,39 @@ fun App() {
                                 }
                             },
                             isOwnerMode = isOwnerMode,
-                            onToggleOwnerMode = { isOwnerMode = !isOwnerMode },
+                            onSetOwnerMode = { isOwnerMode = it },
                             currentProgressText = currentProgressText,
                             onProgressChange = { currentProgressText = it },
                             investorsCsv = investorsCsv,
                             onInvestorsChange = { investorsCsv = it },
                             settings = settings,
+                            world = activeWorld,
+                            ownerSelectedPlaces = ownerSelectedPlaces,
+                            onUpdateOwnerSelectedPlaces = { ownerSelectedPlaces = it },
                             customMultInput = customMultInput,
                             onCustomMultChange = { customMultInput = it },
                             onApplyMult = { mult, addToBar ->
-                                val next = if (resolvedTier == PrestigeTier.GOLD) {
-                                    val list = if (addToBar && settings.goldPresets.none { abs(it - mult) < 0.0005 }) settings.goldPresets + mult else settings.goldPresets
-                                    settings.copy(goldActiveMult = mult, goldPresets = list)
+                                var next = if (isOwnerMode) {
+                                    val validPlaces = ownerSelectedPlaces.filter {
+                                        it in 1..(if (resolvedTier == PrestigeTier.GOLD) 7 else 5)
+                                    }.toSet().ifEmpty { setOf(1) }
+                                    settings.updateActiveWorld { w -> w.withOwnerPlaceMults(resolvedTier, validPlaces, mult) }
                                 } else {
-                                    val list = if (addToBar && settings.copperPresets.none { abs(it - mult) < 0.0005 }) settings.copperPresets + mult else settings.copperPresets
-                                    settings.copy(copperActiveMult = mult, copperPresets = list)
+                                    settings.updateActiveWorld { w ->
+                                        if (resolvedTier == PrestigeTier.GOLD) w.copy(foreignGoldMult = mult)
+                                        else w.copy(foreignCopperMult = mult)
+                                    }
                                 }
+                                if (addToBar) next = next.withAddedPreset(resolvedTier, mult)
                                 updateSettings(next)
                             },
-                            selectedPlaces = selectedPlaces,
-                            onTogglePlace = { p ->
-                                selectedPlaces = if (p in selectedPlaces) selectedPlaces - p else selectedPlaces + p
+                            selectedThreadPlaces = selectedThreadPlaces,
+                            onToggleThreadPlace = { p ->
+                                selectedThreadPlaces = if (p in selectedThreadPlaces) selectedThreadPlaces - p else selectedThreadPlaces + p
                             },
                             onCopy = { label, txt -> bridge.copyToClipboard(label, txt) }
                         )
-                        else -> BonusSettingsSection(
+                        else -> WorldsSettingsSection(
                             settings = settings,
                             onUpdateSettings = ::updateSettings
                         )
@@ -254,11 +277,11 @@ fun App() {
 private fun TabPill(title: String, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Box(
         modifier = modifier
-            .defaultMinSize(minHeight = 44.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .defaultMinSize(minHeight = 42.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
             .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 6.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -266,9 +289,22 @@ private fun TabPill(title: String, selected: Boolean, modifier: Modifier, onClic
             fontSize = 13.sp,
             fontWeight = FontWeight.Bold,
             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+@Composable
+private fun FieldCaption(text: String) {
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(bottom = 2.dp)
+    )
 }
 
 @Composable
@@ -277,44 +313,38 @@ private fun OverlaySetupSection(
     settings: HammerSettings,
     onUpdateSettings: (HammerSettings) -> Unit,
     onOpenOverlayPerm: () -> Unit,
-    onOpenAccessibility: () -> Unit
+    onOpenAccessibility: () -> Unit,
+    onPreview: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Plovoucí kladívko nad hrou FOE", fontWeight = FontWeight.Bold, fontSize = 16.sp)
             Text(
-                text = "1. Povolení překrytí a automatického čtení VB",
-                fontWeight = FontWeight.Bold,
-                fontSize = 16.sp
-            )
-            Text(
-                text = "Kladívko se automaticky ukáže při spuštění Forge of Empires. Jakmile ve hře otevřeš jakoukoliv Velkolepou budovu, samo si přečte název, úroveň, stav bodů i přispěvatele a vypočítá pozice.",
+                text = "Kladívko je v této aplikaci skryté, aby nezakrývalo tlačítka, a automaticky naskočí při spuštění Forge of Empires. V otevřeném okně Velkolepé budovy samo přečte úroveň i body.",
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            PermissionRow(
-                title = "Zobrazit nad hrou (Překrytí obrazovky)",
-                granted = status.canDrawOverlays,
-                buttonText = "Povolit",
-                onClick = onOpenOverlayPerm
-            )
-
-            PermissionRow(
-                title = "Čtení otevřené budovy (Usnadnění)",
-                granted = status.isAccessibilityEnabled,
-                buttonText = "Zapnout",
-                onClick = onOpenAccessibility
-            )
+            PermissionRow("1. Zobrazit nad hrou (Překrytí)", status.canDrawOverlays, "Povolit", onOpenOverlayPerm)
+            PermissionRow("2. Čtení budovy (Usnadnění)", status.isAccessibilityEnabled, "Zapnout", onOpenAccessibility)
 
             if (!status.isAccessibilityEnabled) {
                 Text(
-                    text = "Tip pro Samsung / Android 15+: Pokud je přepínač FoE Hammer PM Asistent v Usnadnění zašedlý, otevři Nastavení -> Aplikace -> FoE Hammer PM -> menu ⋮ vpravo nahoře -> Povolit omezená nastavení.",
+                    text = "Tip pro Samsung: Pokud je přepínač v Usnadnění zašedlý, otevři Nastavení -> Aplikace -> FoE Hammer PM -> menu ⋮ vpravo nahoře -> Povolit omezená nastavení.",
                     fontSize = 12.sp,
                     color = GoldAccent
                 )
+            }
+
+            OutlinedButton(
+                onClick = onPreview,
+                modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("👁️ Vyzkoušet plovoucí okno nanečisto", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -324,28 +354,20 @@ private fun OverlaySetupSection(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
-                    Text("Zobrazovat plovoucí kladívko", fontWeight = FontWeight.SemiBold)
-                    Text("Aktivní nad hrou Forge of Empires", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Zobrazovat plovoucí kladívko ve hře", fontWeight = FontWeight.SemiBold)
+                    Text("Automaticky při spuštěném Forge of Empires", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = settings.overlayBubbleEnabled,
                     onCheckedChange = { onUpdateSettings(settings.copy(overlayBubbleEnabled = it)) }
                 )
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Column(Modifier.weight(1f)) {
-                    Text("Automaticky číst budovu po otevření", fontWeight = FontWeight.SemiBold)
-                    Text("Když je vypnuto, čte jen po klepnutí na kladívko", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Automaticky číst otevřenou VB", fontWeight = FontWeight.SemiBold)
+                    Text("Když je vypnuto, čte až po klepnutí na kladívko", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(
                     checked = settings.autoScanEnabled,
@@ -376,9 +398,7 @@ private fun PermissionRow(title: String, granted: Boolean, buttonText: String, o
             )
         }
         if (!granted) {
-            Button(onClick = onClick, shape = RoundedCornerShape(12.dp)) {
-                Text(buttonText)
-            }
+            Button(onClick = onClick, shape = RoundedCornerShape(12.dp)) { Text(buttonText) }
         }
     }
 }
@@ -395,21 +415,26 @@ private fun CalculatorSection(
     levelCostText: String,
     onLevelCostChange: (String) -> Unit,
     isOwnerMode: Boolean,
-    onToggleOwnerMode: () -> Unit,
+    onSetOwnerMode: (Boolean) -> Unit,
     currentProgressText: String,
     onProgressChange: (String) -> Unit,
     investorsCsv: String,
     onInvestorsChange: (String) -> Unit,
     settings: HammerSettings,
+    world: FoeWorldProfile,
+    ownerSelectedPlaces: Set<Int>,
+    onUpdateOwnerSelectedPlaces: (Set<Int>) -> Unit,
     customMultInput: String,
     onCustomMultChange: (String) -> Unit,
     onApplyMult: (Double, Boolean) -> Unit,
-    selectedPlaces: Set<Int>,
-    onTogglePlace: (Int) -> Unit,
+    selectedThreadPlaces: Set<Int>,
+    onToggleThreadPlace: (Int) -> Unit,
     onCopy: (String, String) -> Unit
 ) {
-    val activeMult = if (tier == PrestigeTier.GOLD) settings.goldActiveMult else settings.copperActiveMult
-    val myBonus = if (tier == PrestigeTier.GOLD) settings.myGoldBonusMult else settings.myCopperBonusMult
+    val placesCount = if (tier == PrestigeTier.GOLD) 7 else 5
+    val validOwnerSel = ownerSelectedPlaces.filter { it in 1..placesCount }.toSet().ifEmpty { setOf(1) }
+    val foreignMult = if (tier == PrestigeTier.GOLD) world.foreignGoldMult else world.foreignCopperMult
+    val myBonus = if (tier == PrestigeTier.GOLD) world.myGoldBonusMult else world.myCopperBonusMult
     val presets = if (tier == PrestigeTier.GOLD) settings.goldPresets else settings.copperPresets
     val accent = if (tier == PrestigeTier.GOLD) GoldAccent else CopperAccent
 
@@ -428,23 +453,31 @@ private fun CalculatorSection(
         externalInvestorsFp = parsedInvestors,
         forcedTier = tier,
         explicitCurrentTotalFp = if (isOwnerMode) null else progressVal,
-        globalMultiplier = activeMult,
+        globalMultiplier = foreignMult,
+        perPlaceMultipliers = if (isOwnerMode) world.ownerMultMap(tier) else emptyMap(),
         myRealMultiplier = myBonus,
         roundUpDeposits = settings.roundUpDeposits
     )
+
+    val buildingLabel = if (building.nameCs.equals(building.shortCode, ignoreCase = true)) {
+        "${building.nameCs} ▾"
+    } else {
+        "${building.nameCs} (${building.shortCode}) ▾"
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 1. Budova + Prestiž
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onPickBuilding,
                     modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("${building.nameCs} (${building.shortCode}) ▾", fontWeight = FontWeight.Bold)
+                    Text(buildingLabel, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Button(
                     onClick = onToggleTier,
@@ -456,115 +489,194 @@ private fun CalculatorSection(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(onClick = { onStepLevel(-1) }, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) { Text("-1") }
-                OutlinedTextField(
-                    value = levelInput,
-                    onValueChange = onLevelChange,
-                    label = { Text("Cílová úroveň") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedButton(onClick = { onStepLevel(1) }, modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)) { Text("+1") }
+            // 2. Cílová úroveň na vlastním širokém řádku
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption("Cílová úroveň budovy")
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onStepLevel(-1) },
+                        modifier = Modifier.defaultMinSize(minWidth = 54.dp, minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("-1", fontWeight = FontWeight.Bold) }
+
+                    OutlinedTextField(
+                        value = levelInput,
+                        onValueChange = onLevelChange,
+                        placeholder = { Text("100") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    OutlinedButton(
+                        onClick = { onStepLevel(1) },
+                        modifier = Modifier.defaultMinSize(minWidth = 54.dp, minHeight = 48.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("+1", fontWeight = FontWeight.Bold) }
+                }
+            }
+
+            // 3. Cena úrovně na vlastním širokém řádku
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption("Celková cena úrovně v bodech (FP)")
                 OutlinedTextField(
                     value = levelCostText,
                     onValueChange = onLevelCostChange,
-                    label = { Text("Cena úrovně (FP)") },
+                    placeholder = { Text("Zadej celkem FP úrovně") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     singleLine = true,
-                    modifier = Modifier.weight(1.2f)
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 
+            // 4. Přepínač Cizí VB / Moje VB
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = { if (isOwnerMode) onToggleOwnerMode() },
+                    onClick = { onSetOwnerMode(false) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (!isOwnerMode) SafeGreen else MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = if (!isOwnerMode) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
                     ),
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 50.dp),
                     shape = RoundedCornerShape(14.dp)
-                ) { Text("🔨 Cizí VB (Nához/Podhoz)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                ) {
+                    Text("🔨 Cizí VB\nNához / Podhoz", fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, lineHeight = 15.sp)
+                }
 
                 Button(
-                    onClick = { if (!isOwnerMode) onToggleOwnerMode() },
+                    onClick = { onSetOwnerMode(true) },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isOwnerMode) GoldAccent else MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = if (isOwnerMode) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant
                     ),
-                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 50.dp),
                     shape = RoundedCornerShape(14.dp)
-                ) { Text("👑 Moje VB (Zajištění)", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                ) {
+                    Text("👑 Moje VB\nPojištění pozic", fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, lineHeight = 15.sp)
+                }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 5. Vložené body a cizí vklady pod sebou na plnou šířku
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption(if (isOwnerMode) "Vloženo majitelem (lze psát i součet 120+35)" else "Celkem vloženo v budově (FP)")
                 OutlinedTextField(
                     value = currentProgressText,
                     onValueChange = onProgressChange,
-                    label = { Text(if (isOwnerMode) "Vloženo majitelem (lze 100+50)" else "Celkem v budově (FP)") },
+                    placeholder = { Text("0") },
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = investorsCsv,
-                    onValueChange = onInvestorsChange,
-                    label = { Text("Cizí vklady (např. 500,200)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
 
-            // Lišta koeficientů
-            Text(
-                text = "Zvolený násobitel (${if (tier == PrestigeTier.GOLD) "Zlatá" else "Měděná"}): ${HammerCalculator.formatMultiplier(activeMult)}x",
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                color = accent
-            )
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption("Cizí vklady v budově (oddělené čárkou, např. 500, 200)")
+                OutlinedTextField(
+                    value = investorsCsv,
+                    onValueChange = onInvestorsChange,
+                    placeholder = { Text("Žádné cizí vklady") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // 6. Nastavení poměrů (pro jednotlivá pořadí v Moje VB, nebo globálně v Cizí VB)
+            if (isOwnerMode) {
+                FieldCaption("Poměry pojištění na světě ${world.code} (označ pozice a klepni na poměr):")
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    for (p in 1..placesCount) {
+                        val isSel = p in validOwnerSel
+                        val pm = world.ownerMultForPlace(tier, p)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) accent else MaterialTheme.colorScheme.surfaceVariant)
+                                .border(1.dp, if (isSel) accent else Color.Transparent, RoundedCornerShape(10.dp))
+                                .clickable {
+                                    val next = if (isSel && validOwnerSel.size > 1) validOwnerSel - p else validOwnerSel + p
+                                    onUpdateOwnerSelectedPlaces(next)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "P$p · ${HammerCalculator.formatMultiplier(pm)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSel) Color.Black else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { onUpdateOwnerSelectedPlaces(setOf(1)) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text("Jen P1", fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { onUpdateOwnerSelectedPlaces((4..placesCount).toSet()) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text("P4–P$placesCount", fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { onUpdateOwnerSelectedPlaces((1..placesCount).toSet()) }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text("Vše P1–P$placesCount", fontSize = 12.sp)
+                    }
+                }
+            } else {
+                Text(
+                    text = "Násobitel Cizí VB (${world.code}): ${HammerCalculator.formatMultiplier(foreignMult)}x · můj bonus ${HammerCalculator.formatMultiplier(myBonus)}x",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = accent
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 for (p in presets) {
-                    val sel = abs(p - activeMult) < 0.0005
+                    val sel = !isOwnerMode && abs(p - foreignMult) < 0.0005
                     OutlinedButton(
                         onClick = { onApplyMult(p, false) },
                         colors = ButtonDefaults.outlinedButtonColors(
                             containerColor = if (sel) accent else Color.Transparent,
                             contentColor = if (sel) Color.Black else MaterialTheme.colorScheme.onSurface
                         ),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(HammerCalculator.formatMultiplier(p), fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedTextField(
-                    value = customMultInput,
-                    onValueChange = onCustomMultChange,
-                    label = { Text("Vlastní násobitel (např. 1,43 nebo 0,85)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption(
+                    if (isOwnerMode) "Vlastní poměr pro ${validOwnerSel.sorted().joinToString(",") { "P$it" }} (např. 1,73 nebo 1,69)"
+                    else "Vlastní koeficient náhozu (např. 1,43 nebo 0,85)"
                 )
-                Button(
-                    onClick = {
-                        HammerCalculator.parseMultiplierInput(customMultInput)?.let { onApplyMult(it, true) }
-                    },
-                    modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) { Text("Použít + Uložit") }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = customMultInput,
+                        onValueChange = onCustomMultChange,
+                        placeholder = { Text("1,73") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { HammerCalculator.parseMultiplierInput(customMultInput)?.let { onApplyMult(it, true) } },
+                        modifier = Modifier.defaultMinSize(minHeight = 52.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    ) { Text("Uložit") }
+                }
             }
         }
     }
@@ -575,7 +687,7 @@ private fun CalculatorSection(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Text(
-                text = "Zadej prosím cenu této úrovně v bodech výzkumu nahoře (nebo otevři budovu přímo ve hře se zapnutým kladívkem a cena se uloží automaticky).",
+                text = "Zadej prosím celkovou cenu této úrovně v bodech nahoře (nebo otevři budovu přímo ve hře se zapnutým kladívkem a cena se načte sama).",
                 modifier = Modifier.padding(16.dp),
                 fontSize = 13.sp,
                 color = GoldAccent
@@ -589,28 +701,29 @@ private fun CalculatorSection(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Stav: ${HammerCalculator.formatFp(result.currentTotalFp)} / ${HammerCalculator.formatFp(result.totalLevelFp)} FP (zbývá ${HammerCalculator.formatFp(result.remainingFp)})",
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
 
                 for (row in result.positions) {
-                    PositionResultItem(
+                    PositionResultCard(
                         row = row,
                         isOwnerMode = isOwnerMode,
-                        checked = row.place in selectedPlaces,
-                        onToggleCheck = { onTogglePlace(row.place) },
+                        checked = row.place in selectedThreadPlaces,
+                        onToggleCheck = { onToggleThreadPlace(row.place) },
+                        onSelectPlaceForRatio = { onUpdateOwnerSelectedPlaces(setOf(row.place)) },
                         onCopy = onCopy
                     )
                 }
 
                 if (isOwnerMode) {
-                    val threadMsg = HammerCalculator.buildThreadMessage(settings.threadPrefix, result, selectedPlaces)
+                    val threadMsg = HammerCalculator.buildThreadMessage(world.threadPrefix, result, selectedThreadPlaces)
                     Button(
                         onClick = { onCopy("Vlákno", threadMsg) },
                         modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text("📋 Zkopírovat: $threadMsg", maxLines = 1)
+                        Text("📋 Zkopírovat: $threadMsg", maxLines = 2, textAlign = TextAlign.Center)
                     }
                 }
             }
@@ -619,158 +732,278 @@ private fun CalculatorSection(
 }
 
 @Composable
-private fun PositionResultItem(
+private fun PositionResultCard(
     row: PositionCalcRow,
     isOwnerMode: Boolean,
     checked: Boolean,
     onToggleCheck: () -> Unit,
+    onSelectPlaceForRatio: () -> Unit,
     onCopy: (String, String) -> Unit
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (!isOwnerMode) {
-            Column(Modifier.width(72.dp)) {
-                Text("P${row.place}", fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
-                Text("zákl. ${HammerCalculator.formatFp(row.baseReward)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("P${row.place} · základ ${HammerCalculator.formatFp(row.baseReward)} FP", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                Text("Návrat ${HammerCalculator.formatFp(row.myRealReturn)} FP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            val lockText = if (row.isChosenLockedNow) "🔒 Jisté" else "⚠️ -${HammerCalculator.formatFp(row.missingForChosenLock)}"
-            Button(
-                onClick = { if (row.chosenDeposit > 0) onCopy("P${row.place}", row.chosenDeposit.toString()) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (row.isChosenLockedNow) SafeGreen else MaterialTheme.colorScheme.surface,
-                    contentColor = if (row.isChosenLockedNow) Color.White else MaterialTheme.colorScheme.onSurface
-                ),
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text("${HammerCalculator.formatFp(row.chosenDeposit)}\n$lockText", fontSize = 11.sp, textAlign = TextAlign.Center, lineHeight = 14.sp)
-            }
-            val snipeTxt = if (row.minSnipeDeposit != null) {
-                val p = row.profitAtSnipe ?: 0
-                val s = if (p >= 0) "+$p" else "$p"
-                "⚡ ${HammerCalculator.formatFp(row.minSnipeDeposit)}\n($s FP)"
-            } else {
-                "⚡ Nelze"
-            }
-            Button(
-                onClick = { row.minSnipeDeposit?.let { onCopy("Podhoz P${row.place}", it.toString()) } },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if ((row.profitAtSnipe ?: -1) >= 0 && row.minSnipeDeposit != null) CopperAccent else MaterialTheme.colorScheme.surface
-                ),
-                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(snipeTxt, fontSize = 11.sp, textAlign = TextAlign.Center, lineHeight = 14.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val lockTxt = when {
+                    row.existingHolderFp != null && row.existingHolderFp >= row.chosenDeposit -> "⛔ Přeplaceno (${row.existingHolderFp})"
+                    row.isChosenLockedNow -> "🔒 Jisté"
+                    else -> "⚠️ Chybí ${HammerCalculator.formatFp(row.missingForChosenLock)}"
+                }
+                Button(
+                    onClick = { if (row.chosenDeposit > 0) onCopy("P${row.place}", row.chosenDeposit.toString()) },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (row.isChosenLockedNow) SafeGreen else MaterialTheme.colorScheme.surface,
+                        contentColor = if (row.isChosenLockedNow) Color.White else MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("${HammerCalculator.formatFp(row.chosenDeposit)} FP\n$lockTxt", fontSize = 11.5.sp, textAlign = TextAlign.Center, lineHeight = 14.sp)
+                }
+
+                val snipeTxt = if (row.minSnipeDeposit != null) {
+                    val p = row.profitAtSnipe ?: 0
+                    val s = if (p >= 0) "+$p" else "$p"
+                    "⚡ Podhoz ${HammerCalculator.formatFp(row.minSnipeDeposit)}\n($s FP)"
+                } else {
+                    "⚡ Podhoz\nNelze zamknout"
+                }
+                Button(
+                    onClick = { row.minSnipeDeposit?.let { onCopy("Podhoz P${row.place}", it.toString()) } },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if ((row.profitAtSnipe ?: -1) >= 0 && row.minSnipeDeposit != null) CopperAccent else MaterialTheme.colorScheme.surface,
+                        contentColor = if ((row.profitAtSnipe ?: -1) >= 0 && row.minSnipeDeposit != null) Color.White else MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(snipeTxt, fontSize = 11.5.sp, textAlign = TextAlign.Center, lineHeight = 14.sp)
+                }
             }
         } else {
-            OutlinedButton(
-                onClick = onToggleCheck,
-                modifier = Modifier.defaultMinSize(minWidth = 64.dp, minHeight = 48.dp),
-                shape = RoundedCornerShape(12.dp)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(if (checked) "☑ P${row.place}" else "☐ P${row.place}", fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .clickable { onToggleCheck() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(if (checked) "☑ P${row.place}" else "☐ P${row.place}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .clickable { onSelectPlaceForRatio() }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Text("${HammerCalculator.formatMultiplier(row.chosenMultiplier)}x", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = GoldAccent)
+                    }
+                }
+                Text("Základ ${HammerCalculator.formatFp(row.baseReward)} FP", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { if (row.chosenDeposit > 0) onCopy("P${row.place}", row.chosenDeposit.toString()) }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Nához: ${HammerCalculator.formatFp(row.chosenDeposit)} FP", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("Základ: ${HammerCalculator.formatFp(row.baseReward)}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Button(
-                onClick = { if (row.ownerAddNow > 0) onCopy("Dohodit", row.ownerAddNow.toString()) },
-                colors = ButtonDefaults.buttonColors(containerColor = if (row.ownerAddNow == 0) SafeGreen else CopperAccent),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                shape = RoundedCornerShape(12.dp)
-            ) {
-                Text(if (row.ownerAddNow == 0) "🔒 Zajištěno" else "+${HammerCalculator.formatFp(row.ownerAddNow)}", fontSize = 12.sp)
+                OutlinedButton(
+                    onClick = { if (row.chosenDeposit > 0) onCopy("P${row.place}", row.chosenDeposit.toString()) },
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 46.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Nához: ${HammerCalculator.formatFp(row.chosenDeposit)} FP", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+
+                val (btnLabel, btnBg, copyVal) = when {
+                    row.isSlotAlreadyTaken -> Triple("✅ Obsazeno (${HammerCalculator.formatFp(row.takenByInvestorFp ?: 0)})", SafeGreen, 0)
+                    row.canPrimeNow && row.ownerAddNow == 0 -> Triple("🔒 Zajištěno", SafeGreen, 0)
+                    row.canPrimeNow -> Triple("Dohodit +${HammerCalculator.formatFp(row.ownerAddNow)}", CopperAccent, row.ownerAddNow)
+                    row.ownerStepAfterPrev == 0 -> Triple("Společně (+0)", MaterialTheme.colorScheme.surface, 0)
+                    else -> Triple("Po P${row.waitAfterPlace ?: (row.place - 1)} +${HammerCalculator.formatFp(row.ownerStepAfterPrev)}", MaterialTheme.colorScheme.surface, row.ownerStepAfterPrev)
+                }
+                val fg = if (btnBg == SafeGreen || btnBg == CopperAccent) Color.White else MaterialTheme.colorScheme.onSurface
+                Button(
+                    onClick = { if (copyVal > 0) onCopy("Dohodit", copyVal.toString()) },
+                    colors = ButtonDefaults.buttonColors(containerColor = btnBg, contentColor = fg),
+                    modifier = Modifier.weight(1f).defaultMinSize(minHeight = 46.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(btnLabel, fontSize = 12.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun BonusSettingsSection(
+private fun WorldsSettingsSection(
     settings: HammerSettings,
     onUpdateSettings: (HammerSettings) -> Unit
 ) {
-    var myCopperText by remember(settings.myCopperBonusMult) { mutableStateOf(HammerCalculator.formatMultiplier(settings.myCopperBonusMult)) }
-    var myGoldText by remember(settings.myGoldBonusMult) { mutableStateOf(HammerCalculator.formatMultiplier(settings.myGoldBonusMult)) }
-    var prefixText by remember(settings.threadPrefix) { mutableStateOf(settings.threadPrefix) }
+    var editCode by remember { mutableStateOf(settings.activeWorldCode) }
+    val editWorld = settings.worlds.firstOrNull { it.code == editCode } ?: settings.activeWorld()
+
+    var myCopperText by remember(editWorld.code, editWorld.myCopperBonusMult) {
+        mutableStateOf(HammerCalculator.formatMultiplier(editWorld.myCopperBonusMult))
+    }
+    var myGoldText by remember(editWorld.code, editWorld.myGoldBonusMult) {
+        mutableStateOf(HammerCalculator.formatMultiplier(editWorld.myGoldBonusMult))
+    }
+    var prefixText by remember(editWorld.code, editWorld.threadPrefix) {
+        mutableStateOf(editWorld.threadPrefix)
+    }
 
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Moje skutečné bonusy ve hře (pro výpočet zisku podhozu)", fontWeight = FontWeight.Bold)
+            Text("Nastavení serverů (pořadí H · B · A · C · D · E · F · G)", fontWeight = FontWeight.Bold, fontSize = 15.sp)
 
-            OutlinedTextField(
-                value = myCopperText,
-                onValueChange = { raw ->
-                    myCopperText = raw
-                    HammerCalculator.parseMultiplierInput(raw)?.let { onUpdateSettings(settings.copy(myCopperBonusMult = it)) }
-                },
-                label = { Text("Můj Měděný bonus Arcu (např. 1,9 nebo 90%)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = myGoldText,
-                onValueChange = { raw ->
-                    myGoldText = raw
-                    HammerCalculator.parseMultiplierInput(raw)?.let { onUpdateSettings(settings.copy(myGoldBonusMult = it)) }
-                },
-                label = { Text("Můj Zlatý bonus (Zlatý Arc + Sifon + tech., např. 1,22)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            OutlinedTextField(
-                value = prefixText,
-                onValueChange = {
-                    prefixText = it
-                    onUpdateSettings(settings.copy(threadPrefix = it))
-                },
-                label = { Text("Předpona zprávy do vlákna (např. nick)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (w in settings.worlds) {
+                    val sel = w.code == editWorld.code
+                    OutlinedButton(
+                        onClick = {
+                            editCode = w.code
+                            if (w.enabled) onUpdateSettings(settings.copy(activeWorldCode = w.code))
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (sel) GoldAccent else Color.Transparent,
+                            contentColor = if (sel) Color.Black else MaterialTheme.colorScheme.onSurface
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(if (w.enabled) "${w.code} · ${w.name}" else "(${w.code})", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
 
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Zobrazovat svět ${editWorld.code} (${editWorld.name}) v liště", fontWeight = FontWeight.SemiBold)
+                    Text("Nehraný svět můžeš z horní lišty skrýt", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(
+                    checked = editWorld.enabled,
+                    onCheckedChange = { checked ->
+                        if (!checked && settings.worlds.count { it.enabled } <= 1) return@Switch
+                        onUpdateSettings(settings.updateWorld(editWorld.code) { it.copy(enabled = checked) })
+                    }
+                )
+            }
+
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption("Můj Měděný bonus (Arc) na světě ${editWorld.code} (např. 1,9 nebo 90%)")
+                OutlinedTextField(
+                    value = myCopperText,
+                    onValueChange = { raw ->
+                        myCopperText = raw
+                        HammerCalculator.parseMultiplierInput(raw)?.let { parsed ->
+                            onUpdateSettings(settings.updateWorld(editWorld.code) { it.copy(myCopperBonusMult = parsed) })
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption("Můj Zlatý bonus na světě ${editWorld.code} (Zlatý Arc + Sifon + tech., např. 1,22)")
+                OutlinedTextField(
+                    value = myGoldText,
+                    onValueChange = { raw ->
+                        myGoldText = raw
+                        HammerCalculator.parseMultiplierInput(raw)?.let { parsed ->
+                            onUpdateSettings(settings.updateWorld(editWorld.code) { it.copy(myGoldBonusMult = parsed) })
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Column(Modifier.fillMaxWidth()) {
+                FieldCaption("Předpona zprávy do vlákna na světě ${editWorld.code}")
+                OutlinedTextField(
+                    value = prefixText,
+                    onValueChange = { raw ->
+                        prefixText = raw
+                        onUpdateSettings(settings.updateWorld(editWorld.code) { it.copy(threadPrefix = raw) })
+                    },
+                    placeholder = { Text("Volitelné jméno / poznámka") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            FieldCaption("Zkopírovat bonusy a poměry do světa ${editWorld.code} ze světa:")
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                for (src in settings.worlds.filter { it.code != editWorld.code }) {
+                    OutlinedButton(
+                        onClick = { onUpdateSettings(settings.copyProfileValues(src.code, editWorld.code)) },
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Ze světa ${src.code}")
+                    }
+                }
+            }
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("Zaokrouhlovat náhozy nahoru (jako FOE Tools)", modifier = Modifier.weight(1f))
                 Switch(
                     checked = settings.roundUpDeposits,
                     onCheckedChange = { onUpdateSettings(settings.copy(roundUpDeposits = it)) }
                 )
             }
-
             OutlinedButton(
                 onClick = {
                     onUpdateSettings(
                         settings.copy(
                             copperPresets = listOf(1.9, 1.92, 1.85, 1.5, 1.2, 1.0),
-                            goldPresets = listOf(1.5, 1.43, 1.2, 1.1, 1.0, 0.9)
+                            goldPresets = listOf(1.73, 1.69, 1.5, 1.43, 1.3, 1.2, 1.0)
                         )
                     )
                 },
                 modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Obnovit výchozí lišty koeficientů")
+                Text("Obnovit výchozí lišty rychlých koeficientů")
             }
         }
     }
@@ -808,7 +1041,7 @@ private fun BuildingPickerDialog(
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    label = { Text("Hledat budovu nebo éru...") },
+                    placeholder = { Text("Hledat budovu nebo éru...") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -822,9 +1055,7 @@ private fun BuildingPickerDialog(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (b.id == current.id) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
-                                )
+                                .background(if (b.id == current.id) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
                                 .clickable { onSelect(b) }
                                 .padding(horizontal = 10.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
