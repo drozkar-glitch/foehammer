@@ -94,33 +94,103 @@ class FoeOverlayService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (pkg == "com.android.systemui" ||
-            pkg.contains("inputmethod") ||
-            pkg.contains("honeyboard") ||
-            pkg.contains("keyboard") ||
-            pkg.contains("gboard") ||
-            pkg.contains("permissioncontroller")
-        ) return
+        val cls = event.className?.toString() ?: ""
 
-        val isFoe = pkg.contains("foeandroid", ignoreCase = true) ||
-            pkg.contains("forgeofempires", ignoreCase = true)
-        val isSelf = pkg == packageName
-
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || isFoe) {
-            inActualFoeGame = isFoe
-            if (isFoe) {
-                manualPreviewActive = false
-            } else if (!isSelf) {
-                manualPreviewActive = false
+        // 1. Vlastní balíček: kladívko, plovoucí panel ani Toast nesmí shodit stav hry;
+        //    skryjeme ho jen při skutečném otevření MainActivity aplikace FoE Hammer PM.
+        if (pkg == packageName) {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+                cls.contains("MainActivity")
+            ) {
+                inActualFoeGame = false
+                syncVisibility()
             }
-            syncVisibility()
+            return
         }
+
+        // 2. Ignorovat systémové překryvy, klávesnice, Game Booster a Play Services lišty
+        if (isIgnoredOverlayOrSystemPackage(pkg, cls)) {
+            return
+        }
+
+        // 3. Rozpoznání hry Forge of Empires
+        if (isFoePackage(pkg)) {
+            manualPreviewActive = false
+            if (!inActualFoeGame || bubbleView == null) {
+                inActualFoeGame = true
+                syncVisibility()
+            }
+            return
+        }
+
+        // 4. Přechod do jiné reálné aplikace nebo na plochu telefonu
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (inActualFoeGame || manualPreviewActive) {
+                inActualFoeGame = false
+                manualPreviewActive = false
+                syncVisibility()
+            }
+        }
+    }
+
+    private fun isFoePackage(pkg: String): Boolean =
+        pkg.contains("foeandroid", ignoreCase = true) ||
+            pkg.contains("forgeofempires", ignoreCase = true) ||
+            pkg.contains("innogames.foe", ignoreCase = true)
+
+    private fun isIgnoredOverlayOrSystemPackage(pkg: String, cls: String): Boolean {
+        if (cls.contains("Toast", ignoreCase = true)) return true
+        val p = pkg.lowercase()
+        return p == "android" ||
+            p == "com.android.systemui" ||
+            p == "com.google.android.gms" ||
+            p == "com.google.android.gsf" ||
+            p == "com.google.android.play.games" ||
+            p.contains("inputmethod") ||
+            p.contains("honeyboard") ||
+            p.contains("keyboard") ||
+            p.contains("gboard") ||
+            p.contains("swiftkey") ||
+            p.contains("permissioncontroller") ||
+            p.contains("gametools") ||
+            p == "com.samsung.android.game.gos" ||
+            p.contains("gameplugin") ||
+            p.contains("perfz") ||
+            p.contains("cocktailbarservice") ||
+            p.contains("sidegesturepad") ||
+            p.contains("smartcapture") ||
+            p.contains("aodservice") ||
+            p.contains("soundassistant") ||
+            p.contains("accessibility")
     }
 
     override fun onInterrupt() {}
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels
+        val screenH = dm.heightPixels
+
+        bubbleParams?.let { bp ->
+            val bSize = dp(50)
+            bp.x = bp.x.coerceIn(0, (screenW - bSize).coerceAtLeast(0))
+            bp.y = bp.y.coerceIn(0, (screenH - bSize).coerceAtLeast(0))
+            bubbleView?.let { bv ->
+                try { windowManager?.updateViewLayout(bv, bp) } catch (_: Throwable) {}
+            }
+        }
+
+        panelParams?.let { pp ->
+            val panelW = dp(364).coerceAtMost((screenW * 0.94f).toInt())
+            pp.width = panelW
+            pp.x = pp.x.coerceIn(0, (screenW - panelW).coerceAtLeast(0))
+            pp.y = pp.y.coerceIn(0, (screenH - dp(120)).coerceAtLeast(0))
+            panelRoot?.let { pr ->
+                try { windowManager?.updateViewLayout(pr, pp) } catch (_: Throwable) {}
+            }
+        }
+
         if (isPanelOpen) renderPanel()
     }
 
@@ -172,19 +242,22 @@ class FoeOverlayService : AccessibilityService() {
         }
 
     private fun ensureBubbleAdded() {
-        if (bubbleView != null) return
+        if (bubbleView != null) {
+            bubbleView?.visibility = View.VISIBLE
+            return
+        }
         val wm = windowManager ?: return
         val sizePx = dp(50)
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
             overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             x = dp(12)
-            y = dp(120)
+            y = dp(96)
         }
         val view = HammerBubbleView(this)
         attachDragAndClick(view, params, onTap = {
@@ -219,7 +292,7 @@ class FoeOverlayService : AccessibilityService() {
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
                 x = dp(66).coerceAtMost((screenW - panelW).coerceAtLeast(0))
-                y = dp(20)
+                y = dp(18)
             }
             val root = FrameLayout(this)
             try {
@@ -230,6 +303,7 @@ class FoeOverlayService : AccessibilityService() {
                 return
             }
         }
+        panelRoot?.visibility = View.VISIBLE
         isPanelOpen = true
         renderPanel()
     }
@@ -276,54 +350,62 @@ class FoeOverlayService : AccessibilityService() {
             delay(85L)
         }
 
-        takeScreenshot(
-            Display.DEFAULT_DISPLAY,
-            mainExecutor,
-            object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    if (restorePanel) {
-                        panelRoot?.visibility = View.VISIBLE
-                        bubbleView?.visibility = View.VISIBLE
-                    }
-                    val softBmp: Bitmap? = try {
-                        val hb = screenshot.hardwareBuffer
-                        val cs = screenshot.colorSpace
-                        val hw = Bitmap.wrapHardwareBuffer(hb, cs)
-                        val copy = hw?.copy(Bitmap.Config.ARGB_8888, false)
-                        hw?.recycle()
-                        hb.close()
-                        copy
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (softBmp == null) {
-                        isScanning = false
-                        return
-                    }
-                    serviceScope.launch {
-                        val parsed = withContext(Dispatchers.Default) {
-                            try {
-                                ScreenOcrParser.parseScreenshot(softBmp, forceScan, currentBuilding)
-                            } finally {
-                                softBmp.recycle()
+        try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        if (restorePanel) {
+                            panelRoot?.visibility = View.VISIBLE
+                            bubbleView?.visibility = View.VISIBLE
+                        }
+                        val softBmp: Bitmap? = try {
+                            val hb = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            val hw = Bitmap.wrapHardwareBuffer(hb, cs)
+                            val copy = hw?.copy(Bitmap.Config.ARGB_8888, false)
+                            hw?.recycle()
+                            hb.close()
+                            copy
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        if (softBmp == null) {
+                            isScanning = false
+                            return
+                        }
+                        serviceScope.launch {
+                            val parsed = withContext(Dispatchers.Default) {
+                                try {
+                                    ScreenOcrParser.parseScreenshot(softBmp, forceScan, currentBuilding)
+                                } finally {
+                                    softBmp.recycle()
+                                }
                             }
+                            if (parsed != null) {
+                                applyDetectedScreen(parsed, manualTrigger)
+                            }
+                            isScanning = false
                         }
-                        if (parsed != null) {
-                            applyDetectedScreen(parsed, manualTrigger)
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        if (restorePanel) {
+                            panelRoot?.visibility = View.VISIBLE
+                            bubbleView?.visibility = View.VISIBLE
                         }
                         isScanning = false
                     }
                 }
-
-                override fun onFailure(errorCode: Int) {
-                    if (restorePanel) {
-                        panelRoot?.visibility = View.VISIBLE
-                        bubbleView?.visibility = View.VISIBLE
-                    }
-                    isScanning = false
-                }
+            )
+        } catch (_: Throwable) {
+            if (restorePanel) {
+                panelRoot?.visibility = View.VISIBLE
+                bubbleView?.visibility = View.VISIBLE
             }
-        )
+            isScanning = false
+        }
     }
 
     private fun applyDetectedScreen(det: DetectedGbScreen, manualTrigger: Boolean) {
@@ -800,9 +882,12 @@ class FoeOverlayService : AccessibilityService() {
                     val dy = (ev.rawY - touchY).toInt()
                     if (abs(dx) > dp(6) || abs(dy) > dp(6)) moved = true
                     if (moved) {
-                        params.x = startX + dx
-                        params.y = startY + dy
+                        val dm = resources.displayMetrics
                         val rootToMove = if (target === bubbleView) bubbleView else panelRoot
+                        val maxW = (dm.widthPixels - (rootToMove?.width ?: dp(50))).coerceAtLeast(0)
+                        val maxH = (dm.heightPixels - (rootToMove?.height ?: dp(50))).coerceAtLeast(0)
+                        params.x = (startX + dx).coerceIn(0, maxW)
+                        params.y = (startY + dy).coerceIn(0, maxH)
                         if (rootToMove != null) {
                             try { windowManager?.updateViewLayout(rootToMove, params) } catch (_: Throwable) {}
                         }
