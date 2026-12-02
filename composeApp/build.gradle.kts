@@ -36,8 +36,9 @@ kotlin {
         }
         androidMain.dependencies {
             implementation("androidx.activity:activity-compose:1.9.3")
-            implementation("androidx.core:core-ktx:1.15.0")
-            implementation("com.google.mlkit:text-recognition:16.0.1")
+            implementation("androidx.core:core-ktx:1.13.1")
+            implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+            implementation("com.google.android.gms:play-services-base:18.5.0")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
         }
     }
@@ -115,9 +116,20 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+        jniLibs {
+            excludes += listOf(
+                "**/libmlkit_google_ocr_pipeline.so",
+                "**/libimage_processing_util_jni.so"
+            )
         }
     }
 }

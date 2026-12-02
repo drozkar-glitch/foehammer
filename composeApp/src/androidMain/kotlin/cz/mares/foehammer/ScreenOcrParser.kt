@@ -2,9 +2,14 @@ package cz.mares.foehammer
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import com.google.android.gms.common.api.OptionalModuleApi
+import com.google.android.gms.common.moduleinstall.ModuleInstall
+import com.google.android.gms.common.moduleinstall.ModuleInstallRequest
+import com.google.mlkit.common.MlKit
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
@@ -25,13 +30,50 @@ data class DetectedGbScreen(
 
 object ScreenOcrParser {
 
-    private val recognizer by lazy {
-        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-    }
+    @Volatile
+    private var mlKitInitialized = false
+
+    @Volatile
+    private var moduleInstallRequested = false
+
+    @Volatile
+    private var cachedRecognizer: TextRecognizer? = null
 
     private val progressRegex = Regex("(\\d[\\d\\s.]*)\\s*/\\s*(\\d[\\d\\s.]*)")
     private val levelRegex = Regex("(?:[uúůüv]?rove[nň]|level|lvl)\\s*(\\d+)", RegexOption.IGNORE_CASE)
     private val contribFpRegex = Regex("(\\d[\\d\\s.]*)\\s*(?:bod|fp|forge)", RegexOption.IGNORE_CASE)
+
+    private fun getOrInitRecognizer(): TextRecognizer? {
+        val ctx = AndroidBridgeHolder.appContext ?: return null
+        if (!mlKitInitialized) {
+            synchronized(this) {
+                if (!mlKitInitialized) {
+                    try {
+                        MlKit.initialize(ctx)
+                    } catch (_: Throwable) {
+                        // Již inicializováno
+                    }
+                    mlKitInitialized = true
+                }
+            }
+        }
+        return try {
+            val client = cachedRecognizer ?: TextRecognition
+                .getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                .also { cachedRecognizer = it }
+
+            if (!moduleInstallRequested) {
+                moduleInstallRequested = true
+                (client as? OptionalModuleApi)?.let { api ->
+                    val request = ModuleInstallRequest.newBuilder().addApi(api).build()
+                    ModuleInstall.getClient(ctx).installModules(request)
+                }
+            }
+            client
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     fun isLikelyGbWindowOpen(bitmap: Bitmap): Boolean {
         val w = bitmap.width
@@ -224,11 +266,21 @@ object ScreenOcrParser {
         return r > 150 && g > 125 && b in 80..205 && r > b + 18
     }
 
-    private suspend fun recognizeTextSuspend(bitmap: Bitmap): Text? =
-        suspendCancellableCoroutine { cont ->
-            val image = InputImage.fromBitmap(bitmap, 0)
-            recognizer.process(image)
-                .addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
-                .addOnFailureListener { if (cont.isActive) cont.resume(null) }
+    private suspend fun recognizeTextSuspend(bitmap: Bitmap): Text? {
+        val client = getOrInitRecognizer() ?: return null
+        return suspendCancellableCoroutine { cont ->
+            try {
+                val image = InputImage.fromBitmap(bitmap, 0)
+                client.process(image)
+                    .addOnSuccessListener { result ->
+                        if (cont.isActive) cont.resume(result)
+                    }
+                    .addOnFailureListener {
+                        if (cont.isActive) cont.resume(null)
+                    }
+            } catch (_: Throwable) {
+                if (cont.isActive) cont.resume(null)
+            }
         }
+    }
 }
