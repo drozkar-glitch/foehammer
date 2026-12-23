@@ -273,6 +273,7 @@ interface PlatformHammerBridge {
     fun loadLearnedLevelCost(buildingId: String, level: Int): Int?
     fun saveLearnedLevelCost(buildingId: String, level: Int, totalFp: Int)
     fun copyToClipboard(label: String, text: String)
+    fun setOnExternalStateChanged(listener: (() -> Unit)?)
 }
 
 expect fun getPlatformHammerBridge(): PlatformHammerBridge

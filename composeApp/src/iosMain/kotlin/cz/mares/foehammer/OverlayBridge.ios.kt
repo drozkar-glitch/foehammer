@@ -6,6 +6,7 @@ import platform.UIKit.UIPasteboard
 private object IosHammerBridge : PlatformHammerBridge {
     private val defaults = NSUserDefaults.standardUserDefaults
     private const val SETTINGS_KEY = "foe_hammer_settings_v2"
+    private var externalListener: (() -> Unit)? = null
 
     override fun getOverlayStatus(): OverlayStatus = OverlayStatus(
         isAndroid = false,
@@ -16,7 +17,9 @@ private object IosHammerBridge : PlatformHammerBridge {
     override fun openOverlayPermissionSettings() {}
     override fun openAccessibilitySettings() {}
     override fun showOverlayPreview() {}
-    override fun triggerOverlayRefresh() {}
+    override fun triggerOverlayRefresh() {
+        externalListener?.invoke()
+    }
 
     override fun loadSettings(): HammerSettings =
         HammerSettingsCodec.decode(defaults.stringForKey(SETTINGS_KEY))
@@ -36,6 +39,10 @@ private object IosHammerBridge : PlatformHammerBridge {
 
     override fun copyToClipboard(label: String, text: String) {
         UIPasteboard.generalPasteboard.string = text
+    }
+
+    override fun setOnExternalStateChanged(listener: (() -> Unit)?) {
+        externalListener = listener
     }
 }
 

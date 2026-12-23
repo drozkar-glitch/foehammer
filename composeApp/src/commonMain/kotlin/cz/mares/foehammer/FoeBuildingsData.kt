@@ -133,16 +133,27 @@ object FoeBuildingsCatalog {
     fun byId(id: String): FoeBuilding =
         allBuildings.firstOrNull { it.id == id } ?: allBuildings.first { it.id == "arc" }
 
+    private val accentMap = mapOf(
+        'á' to 'a', 'à' to 'a', 'â' to 'a', 'ä' to 'a', 'ã' to 'a', 'å' to 'a',
+        'č' to 'c', 'ç' to 'c', 'ć' to 'c',
+        'ď' to 'd',
+        'é' to 'e', 'ě' to 'e', 'è' to 'e', 'ê' to 'e', 'ë' to 'e', 'ę' to 'e',
+        'í' to 'i', 'ì' to 'i', 'î' to 'i', 'ï' to 'i',
+        'ľ' to 'l', 'ĺ' to 'l', 'ł' to 'l',
+        'ň' to 'n', 'ñ' to 'n', 'ń' to 'n',
+        'ó' to 'o', 'ò' to 'o', 'ô' to 'o', 'ö' to 'o', 'õ' to 'o',
+        'ř' to 'r', 'ŕ' to 'r',
+        'š' to 's', 'ś' to 's',
+        'ť' to 't',
+        'ú' to 'u', 'ů' to 'u', 'ù' to 'u', 'û' to 'u', 'ü' to 'u',
+        'ý' to 'y', 'ÿ' to 'y',
+        'ž' to 'z', 'ź' to 'z', 'ż' to 'z'
+    )
+
     fun normalizeForMatch(raw: String): String {
-        val map = mapOf(
-            'á' to 'a', 'č' to 'c', 'ď' to 'd', 'é' to 'e', 'ě' to 'e',
-            'í' to 'i', 'ň' to 'n', 'ó' to 'o', 'ř' to 'r', 'š' to 's',
-            'ť' to 't', 'ú' to 'u', 'ů' to 'u', 'ý' to 'y', 'ž' to 'z',
-            'â' to 'a'
-        )
         val sb = StringBuilder(raw.length)
         for (ch in raw.lowercase()) {
-            val mapped = map[ch] ?: ch
+            val mapped = accentMap[ch] ?: ch
             if (mapped in 'a'..'z' || mapped in '0'..'9' || mapped == ' ') {
                 sb.append(mapped)
             } else {

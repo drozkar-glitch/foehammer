@@ -48,6 +48,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 class FoeOverlayService : AccessibilityService() {
@@ -701,7 +702,17 @@ class FoeOverlayService : AccessibilityService() {
     }
 
     private suspend fun captureAndAnalyze(forceScan: Boolean, manualTrigger: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isScanning || isInjectingFp) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            if (manualTrigger) {
+                Toast.makeText(
+                    this,
+                    "Automatické čtení obrazovky vyžaduje Android 11 nebo novější",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+        if (isScanning || isInjectingFp) return
         if (manualTrigger) {
             dismissedWindowKey = ""
         }
@@ -785,10 +796,54 @@ class FoeOverlayService : AccessibilityService() {
         }
     }
 
+    private fun mergeInvestorMultisets(existing: List<Int>, incoming: List<Int>): List<Int> {
+        val cleanExisting = existing.filter { it > 0 }
+        val cleanIncoming = incoming.filter { it > 0 }
+        if (cleanExisting.isEmpty()) return cleanIncoming.sortedDescending()
+        if (cleanIncoming.isEmpty()) return cleanExisting.sortedDescending()
+
+        val existingCounts = cleanExisting.groupingBy { it }.eachCount()
+        val incomingCounts = cleanIncoming.groupingBy { it }.eachCount()
+        val allValues = (existingCounts.keys + incomingCounts.keys).sortedDescending()
+        val merged = mutableListOf<Int>()
+        for (fp in allValues) {
+            val count = max(existingCounts[fp] ?: 0, incomingCounts[fp] ?: 0)
+            repeat(count) { merged.add(fp) }
+        }
+        return merged
+    }
+
     private fun applyDetectedScreen(det: DetectedGbScreen, manualTrigger: Boolean) {
         AndroidHammerBridge.saveLearnedLevelCost(det.building.id, det.targetLevel, det.totalLevelFp)
         val windowKey = "${det.building.id}_${det.targetLevel}_${det.totalLevelFp}"
         val sig = "${windowKey}_${det.currentTotalFp}"
+
+        val nextMergedInvestors: List<Int>
+        val nextOwnerFp: Int
+        if (sig == lastMergeSignature) {
+            val candidateMerged = mergeInvestorMultisets(mergedInvestors, det.visibleInvestorsFp)
+            val candidateSum = candidateMerged.sumOf { it.toLong() }
+            nextMergedInvestors = if (candidateSum <= det.currentTotalFp.toLong()) {
+                candidateMerged
+            } else {
+                det.visibleInvestorsFp.filter { it > 0 }.sortedDescending()
+            }
+            val mergedSum = nextMergedInvestors.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            nextOwnerFp = det.ownerFpVisible ?: (det.currentTotalFp - mergedSum).coerceAtLeast(0)
+        } else {
+            lastMergeSignature = sig
+            nextMergedInvestors = det.visibleInvestorsFp.filter { it > 0 }.sortedDescending()
+            val mergedSum = nextMergedInvestors.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            nextOwnerFp = det.ownerFpVisible ?: (det.currentTotalFp - mergedSum).coerceAtLeast(0)
+        }
+
+        val dataChanged = currentBuilding.id != det.building.id ||
+            targetLevel != det.targetLevel ||
+            forcedTier != det.forcedTier ||
+            totalLevelFp != det.totalLevelFp ||
+            currentTotalFp != det.currentTotalFp ||
+            ownerFp != nextOwnerFp ||
+            mergedInvestors != nextMergedInvestors
 
         lastWindowKey = windowKey
         currentBuilding = det.building
@@ -796,19 +851,12 @@ class FoeOverlayService : AccessibilityService() {
         forcedTier = det.forcedTier
         totalLevelFp = det.totalLevelFp
         currentTotalFp = det.currentTotalFp
-
-        if (sig == lastMergeSignature) {
-            if (det.ownerFpVisible != null) ownerFp = det.ownerFpVisible
-            mergedInvestors = (mergedInvestors + det.visibleInvestorsFp).distinct().sortedDescending()
-        } else {
-            lastMergeSignature = sig
-            mergedInvestors = det.visibleInvestorsFp
-            ownerFp = det.ownerFpVisible ?: (det.currentTotalFp - det.visibleInvestorsFp.sum()).coerceAtLeast(0)
-        }
+        ownerFp = nextOwnerFp
+        mergedInvestors = nextMergedInvestors
 
         when {
             manualTrigger -> if (!isPanelOpen) openPanel() else renderPanel()
-            isPanelOpen -> renderPanel()
+            isPanelOpen -> if (dataChanged) renderPanel()
             windowKey != dismissedWindowKey -> openPanel()
         }
     }
@@ -880,9 +928,13 @@ class FoeOverlayService : AccessibilityService() {
         header.addView(titleTv)
         attachDragAndClick(header, params, onTap = null)
 
-        header.addView(smallPillButton(if (activeTier == PrestigeTier.GOLD) "Zlato" else "Měď", cardBg, textPrimary) {
-            forcedTier = if (activeTier == PrestigeTier.GOLD) PrestigeTier.COPPER else PrestigeTier.GOLD
-            renderPanel()
+        header.addView(smallPillButton(if (activeTier == PrestigeTier.GOLD) "Zlato" else "Měď", cardBg, if (currentBuilding.hasGoldTier) textPrimary else textSecondary) {
+            if (currentBuilding.hasGoldTier) {
+                forcedTier = if (activeTier == PrestigeTier.GOLD) PrestigeTier.COPPER else PrestigeTier.GOLD
+                renderPanel()
+            } else {
+                Toast.makeText(this, "${currentBuilding.nameCs} má pouze měděné úrovně", Toast.LENGTH_SHORT).show()
+            }
         })
         header.addView(spaceW(4))
         header.addView(smallPillButton("🔄", cardBg, textPrimary) {
@@ -1047,7 +1099,7 @@ class FoeOverlayService : AccessibilityService() {
 
         // 5. Seznam pozic P1..P5 / P1..P7
         val maxListH = (resources.displayMetrics.heightPixels * 0.50f).toInt().coerceAtLeast(dp(120))
-        val scroll = ScrollView(this)
+        val scroll = MaxHeightScrollView(this, maxListH)
         val rowsBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(4), 0, 0)
@@ -1228,12 +1280,6 @@ class FoeOverlayService : AccessibilityService() {
 
         scroll.addView(rowsBox)
         container.addView(scroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        scroll.post {
-            if (scroll.height > maxListH) {
-                scroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxListH)
-            }
-        }
-
         root.addView(container)
     }
 
@@ -1440,6 +1486,16 @@ class FoeOverlayService : AccessibilityService() {
 
     private fun dp(v: Int): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private inner class MaxHeightScrollView(
+        context: Context,
+        private val maxHeightPx: Int
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val cappedSpec = MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            super.onMeasure(widthMeasureSpec, cappedSpec)
+        }
+    }
 
     private inner class HammerBubbleView(context: Context) : View(context) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)

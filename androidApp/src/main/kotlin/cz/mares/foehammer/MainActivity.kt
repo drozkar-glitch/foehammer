@@ -38,6 +38,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AndroidBridgeHolder.onSettingsUpdated?.invoke()
+        AndroidBridgeHolder.notifyAppStateChanged()
     }
 
     private fun installCrashRecorder() {

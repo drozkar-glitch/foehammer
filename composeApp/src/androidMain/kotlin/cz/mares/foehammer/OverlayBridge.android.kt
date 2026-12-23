@@ -21,8 +21,15 @@ object AndroidBridgeHolder {
     @Volatile
     var onPreviewRequested: (() -> Unit)? = null
 
+    @Volatile
+    var onExternalStateChanged: (() -> Unit)? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
+    }
+
+    fun notifyAppStateChanged() {
+        onExternalStateChanged?.invoke()
     }
 }
 
@@ -95,6 +102,7 @@ object AndroidHammerBridge : PlatformHammerBridge {
 
     override fun triggerOverlayRefresh() {
         AndroidBridgeHolder.onSettingsUpdated?.invoke()
+        AndroidBridgeHolder.notifyAppStateChanged()
     }
 
     override fun loadSettings(): HammerSettings {
@@ -105,6 +113,7 @@ object AndroidHammerBridge : PlatformHammerBridge {
     override fun saveSettings(settings: HammerSettings) {
         prefs()?.edit()?.putString(SETTINGS_KEY, HammerSettingsCodec.encode(settings))?.apply()
         AndroidBridgeHolder.onSettingsUpdated?.invoke()
+        AndroidBridgeHolder.notifyAppStateChanged()
     }
 
     override fun loadLearnedLevelCost(buildingId: String, level: Int): Int? {
@@ -114,7 +123,12 @@ object AndroidHammerBridge : PlatformHammerBridge {
 
     override fun saveLearnedLevelCost(buildingId: String, level: Int, totalFp: Int) {
         if (totalFp > 0) {
-            prefs()?.edit()?.putInt("cost_${buildingId}_$level", totalFp)?.apply()
+            val p = prefs() ?: return
+            val key = "cost_${buildingId}_$level"
+            if (p.getInt(key, 0) != totalFp) {
+                p.edit().putInt(key, totalFp).apply()
+                AndroidBridgeHolder.notifyAppStateChanged()
+            }
         }
     }
 
@@ -123,6 +137,10 @@ object AndroidHammerBridge : PlatformHammerBridge {
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         cm.setPrimaryClip(ClipData.newPlainText(label, text))
         Toast.makeText(ctx, "Zkopírováno: $text", Toast.LENGTH_SHORT).show()
+    }
+
+    override fun setOnExternalStateChanged(listener: (() -> Unit)?) {
+        AndroidBridgeHolder.onExternalStateChanged = listener
     }
 }
 

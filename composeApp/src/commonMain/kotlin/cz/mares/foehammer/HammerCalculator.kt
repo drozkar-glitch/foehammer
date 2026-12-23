@@ -143,7 +143,7 @@ object HammerCalculator {
         var totalFpNeededToPushOut = 0L
         for (i in 0 until neededOvertakers) {
             val existingBehind = behindInvestors.getOrElse(i) { 0 }
-            totalFpNeededToPushOut += (deposit + 1 - existingBehind).toLong()
+            totalFpNeededToPushOut += (deposit.toLong() + 1L - existingBehind.toLong())
         }
         val remainingAfterMyDeposit = (remainingFpBeforeDeposit - deposit).toLong()
         return totalFpNeededToPushOut > remainingAfterMyDeposit
@@ -186,12 +186,14 @@ object HammerCalculator {
         if (aheadCount >= place) return 0
         val neededOvertakers = place - aheadCount
         val behindInvestors = sortedExternalInvestors.filter { it < deposit }
-        var totalFpNeededToPushOut = 0
+        var totalFpNeededToPushOut = 0L
         for (i in 0 until neededOvertakers) {
             val existingBehind = behindInvestors.getOrElse(i) { 0 }
-            totalFpNeededToPushOut += (deposit + 1 - existingBehind)
+            totalFpNeededToPushOut += (deposit.toLong() + 1L - existingBehind.toLong())
         }
-        return deposit + totalFpNeededToPushOut - 1
+        return (deposit.toLong() + totalFpNeededToPushOut - 1L)
+            .coerceIn(0L, Int.MAX_VALUE.toLong())
+            .toInt()
     }
 
     fun calculate(
@@ -211,9 +213,11 @@ object HammerCalculator {
         val tier = resolveTier(building, targetLevel, forcedTier)
         val placesCount = if (tier == PrestigeTier.GOLD) 7 else 5
         val sortedInvestors = externalInvestorsFp.filter { it > 0 }.sortedDescending()
-        val investorsSum = sortedInvestors.sum()
+        val investorsSum = sortedInvestors.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
         val safeOwnerFp = ownerCurrentFp.coerceAtLeast(0)
-        val computedTotal = (safeOwnerFp + investorsSum).coerceAtMost(totalLevelFp.coerceAtLeast(0))
+        val computedTotal = (safeOwnerFp.toLong() + investorsSum.toLong())
+            .coerceAtMost(totalLevelFp.coerceAtLeast(0).toLong())
+            .toInt()
         val currentTotalFp = explicitCurrentTotalFp
             ?.coerceIn(0, totalLevelFp.coerceAtLeast(0))
             ?: computedTotal
@@ -223,7 +227,7 @@ object HammerCalculator {
         val baseRewards = computeBaseRewards(totalLevelFp, targetLevel, tier, customBaseOverrides)
 
         val simUnassigned = sortedInvestors.toMutableList()
-        var simPlacedInvestorsSum = 0
+        var simPlacedInvestorsSum = 0L
         var prevOwnerTotalNeeded = 0
         var firstOpenOwnerNeeded: Int? = null
 
@@ -280,25 +284,27 @@ object HammerCalculator {
                 takenFp = simUnassigned.removeAt(0)
                 reqOwnerTotal = prevOwnerTotalNeeded
                 stepAfterPrev = 0
-                simPlacedInvestorsSum += takenFp
+                simPlacedInvestorsSum += takenFp.toLong()
             } else {
                 takenFp = null
-                val otherTrailingSum = simUnassigned.drop(1).sum()
+                val otherTrailingSum = simUnassigned.drop(1).sumOf { it.toLong() }
                 reqOwnerTotal = if (totalLevelFp <= 0 || chosenDeposit <= 0) {
                     prevOwnerTotalNeeded
                 } else {
-                    max(
-                        prevOwnerTotalNeeded,
-                        (totalLevelFp - simPlacedInvestorsSum - otherTrailingSum - 2 * chosenDeposit)
-                            .coerceAtLeast(0)
-                    )
+                    val rawNeeded = (
+                        totalLevelFp.toLong() -
+                            simPlacedInvestorsSum -
+                            otherTrailingSum -
+                            2L * chosenDeposit.toLong()
+                        ).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+                    max(prevOwnerTotalNeeded, rawNeeded)
                 }
                 stepAfterPrev = (reqOwnerTotal - prevOwnerTotalNeeded).coerceAtLeast(0)
                 prevOwnerTotalNeeded = reqOwnerTotal
                 if (firstOpenOwnerNeeded == null && chosenDeposit > 0) {
                     firstOpenOwnerNeeded = reqOwnerTotal
                 }
-                simPlacedInvestorsSum += chosenDeposit
+                simPlacedInvestorsSum += chosenDeposit.toLong()
             }
 
             val canPrimeNow = !slotTaken &&
@@ -372,16 +378,16 @@ object HammerCalculator {
     fun parseFpExpression(expr: String): Int {
         val cleaned = expr.replace(" ", "").replace("\u00A0", "").replace(".", "")
         if (cleaned.isBlank()) return 0
-        var sum = 0
+        var sum = 0L
         for (match in Regex("[+-]?\\d+").findAll(cleaned)) {
-            sum += match.value.toIntOrNull() ?: 0
+            sum += match.value.toLongOrNull() ?: 0L
         }
-        return sum.coerceAtLeast(0)
+        return sum.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
     }
 
     fun formatFp(value: Int): String {
         val negative = value < 0
-        val digits = abs(value).toString()
+        val digits = abs(value.toLong()).toString()
         val sb = StringBuilder()
         for (i in digits.indices) {
             if (i > 0 && (digits.length - i) % 3 == 0) sb.append(' ')

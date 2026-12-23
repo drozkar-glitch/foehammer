@@ -36,6 +36,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -82,6 +83,20 @@ fun App() {
         var customMultInput by remember { mutableStateOf("") }
         var ownerSelectedPlaces by remember { mutableStateOf(setOf(1)) }
         var selectedThreadPlaces by remember { mutableStateOf(setOf(1, 2, 3, 4, 5, 6, 7)) }
+
+        DisposableEffect(bridge, selectedBuilding.id, targetLevel) {
+            bridge.setOnExternalStateChanged {
+                settings = bridge.loadSettings()
+                overlayStatus = bridge.getOverlayStatus()
+                val learned = bridge.loadLearnedLevelCost(selectedBuilding.id, targetLevel)
+                if (learned != null && learned.toString() != levelCostText) {
+                    levelCostText = learned.toString()
+                }
+            }
+            onDispose {
+                bridge.setOnExternalStateChanged(null)
+            }
+        }
 
         LaunchedEffect(activeTab) {
             while (activeTab == 0 && overlayStatus.isAndroid) {
@@ -191,6 +206,7 @@ fun App() {
                         1 -> CalculatorSection(
                             building = selectedBuilding,
                             onPickBuilding = { showBuildingDialog = true },
+                            targetLevel = targetLevel,
                             levelInput = levelInput,
                             onLevelChange = { levelInput = it.filter { ch -> ch.isDigit() }.take(4) },
                             onStepLevel = { delta ->
@@ -199,7 +215,9 @@ fun App() {
                             },
                             tier = resolvedTier,
                             onToggleTier = {
-                                forcedTier = if (resolvedTier == PrestigeTier.GOLD) PrestigeTier.COPPER else PrestigeTier.GOLD
+                                if (selectedBuilding.hasGoldTier) {
+                                    forcedTier = if (resolvedTier == PrestigeTier.GOLD) PrestigeTier.COPPER else PrestigeTier.GOLD
+                                }
                             },
                             levelCostText = levelCostText,
                             onLevelCostChange = { raw ->
@@ -404,6 +422,7 @@ private fun PermissionRow(title: String, granted: Boolean, buttonText: String, o
 private fun CalculatorSection(
     building: FoeBuilding,
     onPickBuilding: () -> Unit,
+    targetLevel: Int,
     levelInput: String,
     onLevelChange: (String) -> Unit,
     onStepLevel: (Int) -> Unit,
@@ -434,18 +453,18 @@ private fun CalculatorSection(
     val presets = if (tier == PrestigeTier.GOLD) settings.goldPresets else settings.copperPresets
     val accent = if (tier == PrestigeTier.GOLD) GoldAccent else CopperAccent
 
-    val targetLevel = levelInput.toIntOrNull()?.coerceAtLeast(1) ?: 1
     val totalFp = levelCostText.toIntOrNull() ?: 0
     val parsedInvestors = investorsCsv.split(',', ';', ' ')
         .mapNotNull { it.trim().toIntOrNull() }
         .filter { it > 0 }
     val progressVal = HammerCalculator.parseFpExpression(currentProgressText)
+    val investorsSum = parsedInvestors.sumOf { it.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
     val result = HammerCalculator.calculate(
         building = building,
         targetLevel = targetLevel,
         totalLevelFp = totalFp,
-        ownerCurrentFp = if (isOwnerMode) progressVal else (progressVal - parsedInvestors.sum()).coerceAtLeast(0),
+        ownerCurrentFp = if (isOwnerMode) progressVal else (progressVal - investorsSum).coerceAtLeast(0),
         externalInvestorsFp = parsedInvestors,
         forcedTier = tier,
         explicitCurrentTotalFp = if (isOwnerMode) null else progressVal,
@@ -476,7 +495,13 @@ private fun CalculatorSection(
                 }
                 Button(
                     onClick = onToggleTier,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.Black),
+                    enabled = building.hasGoldTier,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = accent,
+                        contentColor = Color.Black,
+                        disabledContainerColor = CopperAccent.copy(alpha = 0.55f),
+                        disabledContentColor = Color.White
+                    ),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
